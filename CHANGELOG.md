@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [18.40.0] - 2026-12-02
+### Changed
+- update jeap-messaging from 19.38.0 to 19.39.0
+- The `jeap_messaging_total` metric has a new `encrypted` (`0`/`1`) tag, so it shows per message type whether
+  messages are sent and received encrypted
+- `KafkaMessagingMetrics.incrementSend` and `incrementConsume` take an additional `encrypted` parameter
+
 ## [18.39.0] - 2026-12-01
 
 ### Changed
