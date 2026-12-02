@@ -120,7 +120,7 @@ class TransactionalOutboxSignatureIT extends KafkaIntegrationTestBase {
 
         final String metrics = RestAssured.given().port(localServerPort).get("/actuator/prometheus").getBody().asString();
         assertThat(metrics).contains("jeap_messaging_signature_certificate_days_remaining{application=\"jme-messaging-receiverpublisher-outbox-service\"}");
-        assertThat(metrics).contains("jeap_messaging_total{application=\"jme-messaging-receiverpublisher-outbox-service\",bootstrapservers=\"" + bootstrapServer + "\",message=\"TestEvent\",signed=\"1\",topic=\"test-topic\",type=\"producer\",version=\"na\"}");
+        assertThat(metrics).contains("jeap_messaging_total{application=\"jme-messaging-receiverpublisher-outbox-service\",bootstrapservers=\"" + bootstrapServer + "\",encrypted=\"0\",message=\"TestEvent\",signed=\"1\",topic=\"test-topic\",type=\"producer\",version=\"na\"}");
     }
 
 }

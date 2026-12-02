@@ -110,8 +110,9 @@ public class MicrometerOutboxMetrics implements OutboxMetrics {
 
     @Override
     public void countMessagingSend(String bootstrapServers, String topic, String messageType, String messageTypeVersion) {
-        // The outbox serializes messages without record headers, and the jEAP serializer only encrypts when it can
-        // mark the record as encrypted in a header. Messages sent through the outbox are therefore never encrypted.
+        // Messages sent through the outbox are not encrypted yet: the outbox serializes them without record headers,
+        // and the jEAP serializers only encrypt when they can mark the record as encrypted in a header. A coming fix
+        // encrypts them when they are sent; this call will then report whether the sent record was encrypted.
         kafkaMessagingMetrics.incrementSend(bootstrapServers, applicationName, topic, messageType, messageTypeVersion, signaturePublisherProperties.isSigningEnabled(), false);
     }
 
