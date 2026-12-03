@@ -8,8 +8,16 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [18.41.0] - 2026-12-03
 
 ### Changed
-
 - Update parent from 12.0.1 to 13.0.0
+- update jeap-messaging from 19.39.0 to 19.40.0
+- update jeap-spring-boot-roles-anywhere-starter from 3.74.0 to 3.75.0
+- update jeap-crypto from 11.36.0 to 11.37.0
+- update jeap-spring-boot-vault-starter from 25.37.0 to 25.38.0
+- Security starter IT support (`jeap-spring-boot-security-starter-it`): depend on `io.rest-assured:json-path-gpath`
+  explicitly, as REST Assured 7 no longer brings a JSON path engine along with `rest-assured`.
+- jeap-messaging-avro-maven-plugin: when deploying message type artifacts, treat Nexus rejecting the upload with a bare
+  "HTTP Status: 400" as an already deployed artifact instead of failing the build, so the remaining types still get
+  published
 
 ## [18.40.0] - 2026-12-02
 ### Changed
