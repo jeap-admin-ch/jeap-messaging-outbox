@@ -8,8 +8,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [18.45.0] - 2026-12-08
 
 ### Changed
-
 - Update parent from 13.3.0 to 13.4.0
+- update jeap-messaging from 19.43.1 to 19.44.0
+- update jeap-crypto from 11.40.0 to 11.41.0
+- update jeap-spring-boot-vault-starter from 25.41.0 to 25.42.0
+- update jeap-spring-boot-roles-anywhere-starter from 3.78.0 to 3.79.0
 
 ## [18.44.1] - 2026-12-07
 ### Changed
