@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [18.47.1] - 2026-12-10
+
 ### Changed
+- Update parent from 13.5.0 to 14.0.0
 - update jeap-messaging from 19.46.0 to 19.46.1
 - Refactor `CertificateHelperTest` so that the lambdas passed to `assertThrows` contain a single invocation
 
