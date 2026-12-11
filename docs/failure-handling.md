@@ -24,6 +24,7 @@ reasons (`SendFailureReason`) that mark a message as failed are:
 | `INVALID_TOPIC`         | The target topic does not exist                    |
 | `UNAUTHORIZED_ON_TOPIC` | No authorization on the topic                      |
 | `MESSAGE_TOO_LARGE`     | The message exceeds the topic / cluster size limit |
+| `ENCRYPTION_FAILED` | A message of an encrypted message type that was put into the outbox as plain text (before the upgrade) could not be signed and encrypted when it was sent, for example because the access to the key or the key service failed. Fix the cause and resend the message |
 
 Any other (general) error is treated as transient and retried; it does not mark the message as failed.
 

@@ -41,9 +41,7 @@ import static org.mockito.Mockito.doThrow;
 @SpringBootTest(properties = {
         "spring.application.name=jme-messaging-receiverpublisher-outbox-service",
         "management.tracing.sampling.probability=1.0",
-        "jeap.messaging.transactional-outbox.headers-enabled=true",
         "jeap.messaging.transactional-outbox.scheduled-relay-enabled=false",
-        "spring.flyway.locations=classpath:db/migration/common,classpath:db/migration/headers",
         "spring.jpa.hibernate.ddl-auto=validate"})
 @DirtiesContext
 @ActiveProfiles("test-signing")
@@ -148,7 +146,7 @@ class TransactionalOutboxHeadersIT extends KafkaIntegrationTestBase {
     }
 
     @Test
-    void existingHeaderlessMessageCanBeRelayedWithHeadersEnabled() {
+    void existingHeaderlessMessageCanBeRelayed() {
         try (KafkaConsumer<byte[], byte[]> consumer = consumerAtEnd()) {
             new TransactionTemplate(transactionManager).executeWithoutResult(_ ->
                     outbox.sendMessageScheduled(event(), TestEventConsumer.TOPIC));

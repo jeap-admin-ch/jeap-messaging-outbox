@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 import static ch.admin.bit.jeap.messaging.transactionaloutbox.outbox.OutboxMetrics.MESSAGES_READY_TO_BE_SENT_TIMER;
@@ -107,6 +108,11 @@ class JpaDeferredMessageRepository implements DeferredMessageRepository, FailedM
     @Override
     public int countMessagesReadyToBeSent() {
         return springDataJpaDeferredMessageRepository.countMessagesReadyToBeSent();
+    }
+
+    @Override
+    public Optional<ZonedDateTime> findCreatedOfOldestWaitingMessage() {
+        return Optional.ofNullable(springDataJpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage());
     }
 
     @Override

@@ -11,6 +11,8 @@ If the `shedlock` table already exists — for instance because the service also
 
 ## DDL (PostgreSQL)
 
+The DDL of the table `deferred_message_header`, which the outbox also requires, is in [Header storage](#header-storage).
+
 ```sql
 CREATE SEQUENCE deferred_message_sequence START WITH 1 INCREMENT 1;
 
@@ -81,10 +83,10 @@ CREATE TABLE shedlock
 A message counts as *ready to be sent* once it is past its `schedule_after`, not yet sent (`sent_immediately`
 and `sent_scheduled` both null) and not failed.
 
-## Optional header storage
+## Header storage
 
-Applications that enable `jeap.messaging.transactional-outbox.headers-enabled=true` must create this
-additional table in the same database and connection-default schema as `deferred_message`:
+The outbox needs this table in addition to `deferred_message`, in the same database and connection-default schema. The application fails
+to start with an explanatory error if the table cannot be read:
 
 ```sql
 CREATE TABLE deferred_message_header
@@ -98,19 +100,18 @@ CREATE TABLE deferred_message_header
 );
 ```
 
-There are no new JPA entities or columns on `deferred_message`. Applications that leave header support
-disabled can upgrade without this migration. JDBC header writes participate in the outbox's existing
-JPA transaction; JPA is flushed before writing headers to satisfy the foreign key. The JDBC template
-must use the same transactional data source as the outbox.
+There are no new JPA entities or columns on `deferred_message`. Create the table with a migration of your service before you
+update to the version that requires it, see [Encryption and signing](encryption-and-signing.md#rollout). JDBC header writes participate in the outbox's existing
+JPA transaction; JPA is flushed before writing headers to satisfy the foreign key. The built-in
+header repository builds its own JDBC template from the primary `DataSource`, the one the outbox itself uses.
 
-Headers retain their order, duplicate names, binary values and null values. The foreign key deletes
+Messages of encrypted message types store their signature and encryption headers here, see [Encryption and signing](encryption-and-signing.md). Headers retain their order, duplicate names, binary values and null values. The foreign key deletes
 headers when housekeeping or explicit deletion removes their parent message. Sent messages retain
 headers until that deletion so resends preserve them too.
 
-For a rolling upgrade, first deploy the schema and header-capable code to **all** enqueue/relay instances
-while leaving the feature disabled. Enable it consistently and restart those instances before sending
-header-bearing messages. Old or disabled relay instances cannot restore headers. Do not disable the
-feature or roll back to an older relay while header-bearing messages remain eligible for delivery/resend.
+For a rolling upgrade, first deploy the migration that creates the table (it is compatible with older versions of the outbox), then
+update the instances. Do not roll back to an older relay while header-bearing messages remain eligible for delivery or resend: old
+relay instances cannot restore the headers.
 
 ## Related
 

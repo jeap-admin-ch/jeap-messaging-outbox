@@ -5,6 +5,7 @@ import org.springframework.data.domain.Slice;
 
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 public interface DeferredMessageRepository {
@@ -34,6 +35,12 @@ public interface DeferredMessageRepository {
     void deleteAllById(Set<Long> ids);
 
     int countMessagesReadyToBeSent();
+
+    /**
+     * @return the creation time of the oldest message that the relay will still send: not sent yet and not failed, or marked for
+     * a resend (also if it was sent before or failed). Empty if there is no such message.
+     */
+    Optional<ZonedDateTime> findCreatedOfOldestWaitingMessage();
 
     List<DeferredMessage> findAll();
 

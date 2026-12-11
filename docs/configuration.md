@@ -13,16 +13,12 @@ jeap:
       sent-message-retention-duration: P2D
 ```
 
-## Optional message headers
+## Message headers
 
-| Property | Default | Type | Description |
-|---|---|---|---|
-| `headers-enabled` | `false` | boolean | Enable durable Kafka headers using the optional `deferred_message_header` table. |
-
-When disabled, the outbox does not query or require the header table, and existing send methods keep
-their behavior. Nonempty headers passed to the new send overloads require a configured header repository;
-otherwise enqueue fails before persisting the message. See [header storage](database.md#optional-header-storage)
-and [sending headers](sending-messages.md#optional-kafka-headers).
+The outbox stores the headers of its messages (custom headers, the signature and encryption headers of encrypted message
+types) in the table `deferred_message_header`, see [header storage](database.md#header-storage) and
+[sending headers](sending-messages.md#kafka-headers). The table is required: the application fails to start if it cannot
+be read. There is no property to switch this off.
 
 ## Delivery (immediate)
 

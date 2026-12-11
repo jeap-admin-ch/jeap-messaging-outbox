@@ -37,6 +37,12 @@ public class DeferredMessageSendException extends RuntimeException {
         return new DeferredMessageSendException(message, e, SendFailureReason.GENERAL);
     }
 
+    public static DeferredMessageSendException encryptionFailed(DeferredMessage dm, Exception e) {
+        final String message = String.format("Signing and encrypting the message of type '%s' for topic '%s' failed. Fix the cause, for example " +
+                "the access to the key or the key service, and resend the message: %s", dm.getMessageTypeName(), dm.getTopic(), DeferredMessageLogArgument.from(dm));
+        return new DeferredMessageSendException(message, e, SendFailureReason.ENCRYPTION_FAILED);
+    }
+
     public static DeferredMessageSendException unknownCluster(DeferredMessage dm, String clusterName) {
         final String message = String.format("Sending message to cluster '%s' failed because no cluster with this name is configured: %s",
                 clusterName, DeferredMessageLogArgument.from(dm));

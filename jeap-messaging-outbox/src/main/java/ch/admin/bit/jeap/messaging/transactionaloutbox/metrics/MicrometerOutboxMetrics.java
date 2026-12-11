@@ -13,6 +13,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
+import java.time.ZonedDateTime;
 import java.util.Optional;
 
 @RequiredArgsConstructor
@@ -25,9 +27,11 @@ public class MicrometerOutboxMetrics implements OutboxMetrics {
     private final SignaturePublisherProperties signaturePublisherProperties;
     private final String applicationName;
 
-    private int messagesReadyToBeSentCount = -1;
-    private int messagesFailedWithoutResendCount = -1;
-    private int messagesFailedWithResendCount = -1;
+    // The gauge fields are written by the scheduler thread that updates the gauges and read by the thread that collects the metrics.
+    private volatile int messagesReadyToBeSentCount = -1;
+    private volatile double oldestWaitingMessageAgeSeconds = 0;
+    private volatile int messagesFailedWithoutResendCount = -1;
+    private volatile int messagesFailedWithResendCount = -1;
     private Counter messagesPostImmediateDeliveryCommittedCounter;
     private Counter messagesPostImmediateDeliveryRolledBackCounter;
     private Counter messagesPostImmediateDeliveryUnknownTxStateCounter;
@@ -40,6 +44,11 @@ public class MicrometerOutboxMetrics implements OutboxMetrics {
         updateGauges();
         Gauge.builder(MESSAGES_READY_TO_BE_SENT_COUNTER, () -> messagesReadyToBeSentCount)
                 .description("Outbox messages ready to be sent (aka 'the lag').")
+                .register(meterRegistry);
+        Gauge.builder(MESSAGES_OLDEST_WAITING_AGE_GAUGE, () -> oldestWaitingMessageAgeSeconds)
+                .description("Age in seconds of the oldest outbox message that is still waiting to be sent, 0 if there is none. " +
+                        "Alert on a fixed threshold that is shorter than the time the old signing certificate stays valid after a rotation: a message that is sent after the certificate expired is rejected by consumers.")
+                .baseUnit("seconds")
                 .register(meterRegistry);
         Gauge.builder(MESSAGES_FAILED_COUNTER, () -> messagesFailedWithoutResendCount)
                 .tag(MESSAGE_RESEND_STATUS_TAG, MESSAGE_RESEND_STATUS_RESEND_DISABLED)
@@ -106,14 +115,14 @@ public class MicrometerOutboxMetrics implements OutboxMetrics {
         messagesReadyToBeSentCount = deferredMessageRepository.countMessagesReadyToBeSent();
         messagesFailedWithoutResendCount = failedMessageRepository.countFailedMessages(false);
         messagesFailedWithResendCount = failedMessageRepository.countFailedMessages(true);
+        oldestWaitingMessageAgeSeconds = deferredMessageRepository.findCreatedOfOldestWaitingMessage()
+                .map(created -> (double) Math.max(0, Duration.between(created, ZonedDateTime.now()).toSeconds()))
+                .orElse(0d);
     }
 
     @Override
-    public void countMessagingSend(String bootstrapServers, String topic, String messageType, String messageTypeVersion) {
-        // Messages sent through the outbox are not encrypted yet: the outbox serializes them without record headers,
-        // and the jEAP serializers only encrypt when they can mark the record as encrypted in a header. A coming fix
-        // encrypts them when they are sent; this call will then report whether the sent record was encrypted.
-        kafkaMessagingMetrics.incrementSend(bootstrapServers, applicationName, topic, messageType, messageTypeVersion, signaturePublisherProperties.isSigningEnabled(), false);
+    public void countMessagingSend(String bootstrapServers, String topic, String messageType, String messageTypeVersion, boolean encrypted) {
+        kafkaMessagingMetrics.incrementSend(bootstrapServers, applicationName, topic, messageType, messageTypeVersion, signaturePublisherProperties.isSigningEnabled(), encrypted);
     }
 
     void incrementMessagesPostImmediateDeliveryCommittedCount(int amount) {

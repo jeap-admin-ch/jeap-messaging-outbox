@@ -43,6 +43,13 @@ public class TransactionalOutboxException extends RuntimeException {
         return new TransactionalOutboxException(errorMessage, e);
     }
 
+    public static TransactionalOutboxException encryptionMarkerMissing(Message m, String topic) {
+        return new TransactionalOutboxException(String.format("Message with type '%s', id '%s' for topic '%s' must be encrypted, but the serializer did not " +
+                        "mark the record as encrypted (header 'jeap_encrypted_value'). The message is not stored in the outbox because it must never be stored " +
+                        "unencrypted. Check the encryption configuration (key id of the producer contract, crypto service) and the serializer in use.",
+                m.getType().getName(), m.getIdentity().getId(), topic));
+    }
+
     public static TransactionalOutboxException deferredMessageNotFoundInOutbox(long deferredMessageId) {
         String errorMessage = String.format("There is no deferred message stored in the outbox with id %s.", deferredMessageId);
         return new TransactionalOutboxException(errorMessage);

@@ -1,5 +1,8 @@
 package ch.admin.bit.jeap.messaging.transactionaloutbox.messaging;
 
+import ch.admin.bit.jeap.crypto.api.KeyId;
+import ch.admin.bit.jeap.messaging.kafka.crypto.JeapKafkaAvroSerdeCryptoConfig;
+import ch.admin.bit.jeap.messaging.kafka.serde.SerdeUtils;
 import ch.admin.bit.jeap.messaging.kafka.signature.SignatureService;
 import ch.admin.bit.jeap.messaging.kafka.tracing.TraceContextScope;
 import ch.admin.bit.jeap.messaging.transactionaloutbox.outbox.*;
@@ -13,17 +16,19 @@ import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.apache.kafka.common.serialization.Serializer;
 import org.springframework.kafka.KafkaException;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.DefaultKafkaProducerFactory;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.core.ProducerFactory;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -64,25 +69,24 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
     private final OutboxTracing outboxTracing;
     private final Optional<OutboxMetrics> outboxMetrics; // Collection of outbox metrics depends on a metrics setup being provided.
     private final Optional<SignatureService> signatureService;
+    private final Optional<JeapKafkaAvroSerdeCryptoConfig> cryptoConfig;
     private final Optional<ObservationRegistry> observationRegistry; // Available when a Micrometer tracing bridge is on the classpath.
     private final String bootstrapServers;
-
-    private OutboxMessageHeadersRepository messageHeadersRepository;
-
-    @Autowired(required = false)
-    void setMessageHeadersRepository(OutboxMessageHeadersRepository messageHeadersRepository) {
-        this.messageHeadersRepository = messageHeadersRepository;
-    }
+    private final OutboxMessageHeadersRepository messageHeadersRepository;
 
     KafkaDeferredMessageSender(ProducerFactory<byte[], byte[]> producerFactory,
                                TransactionalOutboxConfiguration config,
                                OutboxTracing outboxTracing,
                                Optional<OutboxMetrics> outboxMetrics,
                                Optional<SignatureService> signatureService,
-                               Optional<ObservationRegistry> observationRegistry) {
+                               Optional<JeapKafkaAvroSerdeCryptoConfig> cryptoConfig,
+                               Optional<ObservationRegistry> observationRegistry,
+                               OutboxMessageHeadersRepository messageHeadersRepository) {
+        this.messageHeadersRepository = messageHeadersRepository;
         this.outboxTracing = outboxTracing;
         this.outboxMetrics = outboxMetrics;
         this.signatureService = signatureService;
+        this.cryptoConfig = cryptoConfig;
         this.observationRegistry = observationRegistry;
         this.bootstrapServers = (String) producerFactory.getConfigurationProperties().get(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG);
         kafkaTemplateImmediateSending = createKafkaTemplate(producerFactory, Map.of(
@@ -140,8 +144,6 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
     }
 
     private void send(DeferredMessage deferredMessage, Duration sendTimeout, KafkaTemplate<byte[], byte[]> kafkaTemplate) {
-        final byte[] key = deferredMessage.getKey();
-        final byte[] message = deferredMessage.getMessage();
         final String topic = deferredMessage.getTopic();
         // "+ 500" -> grant the Kafka producer some time to raise its own expected specific timeout exception during the send future execution.
         final long sendFutureTimeoutMillis = sendTimeout.toMillis() + 500;
@@ -150,29 +152,115 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
         // The original trace context was stored with the deferred message. We need to activate it here again
         // so Spring Kafka's producer-side Observation adds the send span to the original trace.
         try (TraceContextScope _ = outboxTracing.updateCurrentTraceContext(deferredMessage.getTraceContext())) {
-            ProducerRecord<byte[], byte[]> producerRecord =  new ProducerRecord<>(topic, key, message);
+            List<Header> storedHeaders = loadStoredHeaders(deferredMessage, deferredMessageLogArgument);
+            ProducerRecord<byte[], byte[]> producerRecord = createProducerRecord(deferredMessage, storedHeaders, deferredMessageLogArgument);
 
             try {
-                if (messageHeadersRepository != null) {
-                    messageHeadersRepository.findHeaders(deferredMessage.getId()).forEach(producerRecord.headers()::add);
-                }
-                injectSignatureHeadersIfNeeded(producerRecord, message, key);
                 log.debug("Sending message {} to Kafka with a timeout of {} millis.", deferredMessageLogArgument, sendFutureTimeoutMillis);
                 kafkaTemplate.send(producerRecord).get(sendFutureTimeoutMillis, TimeUnit.MILLISECONDS);
+                final boolean encrypted = isEncrypted(producerRecord);
 
                 outboxMetrics.ifPresent(metrics ->
-                        metrics.countMessagingSend(bootstrapServers, topic, deferredMessage.getMessageTypeName(), deferredMessage.getMessageTypeVersion()));
+                        metrics.countMessagingSend(bootstrapServers, topic, deferredMessage.getMessageTypeName(), deferredMessage.getMessageTypeVersion(), encrypted));
 
                 log.debug("Successfully sent {}.", deferredMessageLogArgument);
             } catch (InterruptedException ie) {
                 log.error("Failed sending {}.", deferredMessageLogArgument);
                 Thread.currentThread().interrupt();
-                convertException(deferredMessage, ie);
+                throw toSendException(deferredMessage, ie);
             } catch (Exception e) {
                 log.error("Failed sending {}.", deferredMessageLogArgument);
-                convertException(deferredMessage, e);
+                throw toSendException(deferredMessage, e);
             }
         }
+    }
+
+    private List<Header> loadStoredHeaders(DeferredMessage deferredMessage, DeferredMessageLogArgument deferredMessageLogArgument) {
+        try {
+            return messageHeadersRepository.findHeaders(deferredMessage.getId());
+        } catch (Exception e) {
+            log.error("Failed loading the stored headers of {}.", deferredMessageLogArgument, e);
+            throw toSendException(deferredMessage, e);
+        }
+    }
+
+    /**
+     * Creates the record to send. The stored headers are sent with the message.
+     * <ul>
+     * <li>Messages of encrypted message types that were put into the outbox by this version are already signed and
+     * encrypted. The signature is over the plaintext and cannot be recreated without decrypting, so the record is sent unchanged.</li>
+     * <li>Whether a message type is encrypted is decided by the message type name stored with the message. The jEAP message builders
+     * set it to the name of the Avro schema, which is what the serializer uses when the message is put into the outbox, so both
+     * sides agree. If they differed (a hand-made message with another type name), a message that was stored unencrypted would be
+     * encrypted when sent, which consumers handle through the encryption marker, and a message stored encrypted is sent unchanged.</li>
+     * <li>Messages of encrypted message types without the encryption marker are plain text messages that were put into the outbox
+     * before encryption was supported. They are signed and encrypted now.</li>
+     * <li>Other messages are signed when they are sent.</li>
+     * </ul>
+     */
+    private ProducerRecord<byte[], byte[]> createProducerRecord(DeferredMessage deferredMessage, List<Header> storedHeaders,
+                                                                DeferredMessageLogArgument deferredMessageLogArgument) {
+        try {
+            return doCreateProducerRecord(deferredMessage, storedHeaders, deferredMessageLogArgument);
+        } catch (DeferredMessageSendException e) {
+            throw e; // already has its failure reason
+        } catch (RuntimeException e) {
+            log.error("Failed preparing {} for sending.", deferredMessageLogArgument, e);
+            throw toSendException(deferredMessage, e);
+        }
+    }
+
+    private ProducerRecord<byte[], byte[]> doCreateProducerRecord(DeferredMessage deferredMessage, List<Header> storedHeaders,
+                                                                  DeferredMessageLogArgument deferredMessageLogArgument) {
+        final byte[] key = deferredMessage.getKey();
+        final byte[] message = deferredMessage.getMessage();
+        final String topic = deferredMessage.getTopic();
+        Optional<KeyId> encryptionKeyId = cryptoConfig
+                .flatMap(cryptoCfg -> cryptoCfg.getKeyIdForMessageTypeName(deferredMessage.getMessageTypeName()));
+        List<Header> headers = storedHeaders;
+
+        ProducerRecord<byte[], byte[]> producerRecord;
+        if (hasEncryptionMarker(headers)) {
+            producerRecord = new ProducerRecord<>(topic, null, null, key, message, headers);
+        } else if (encryptionKeyId.isPresent()) {
+            producerRecord = signAndEncrypt(deferredMessage, headers, encryptionKeyId.get(), deferredMessageLogArgument);
+        } else {
+            producerRecord = new ProducerRecord<>(topic, null, null, key, message, headers);
+            injectSignatureHeadersIfNeeded(producerRecord, message, key);
+        }
+        return producerRecord;
+    }
+
+    private static boolean hasEncryptionMarker(List<Header> headers) {
+        return headers.stream().anyMatch(header -> JeapKafkaAvroSerdeCryptoConfig.ENCRYPTED_VALUE_HEADER_NAME.equals(header.key()));
+    }
+
+    private ProducerRecord<byte[], byte[]> signAndEncrypt(DeferredMessage deferredMessage, List<Header> storedHeaders, KeyId keyId,
+                                                          DeferredMessageLogArgument deferredMessageLogArgument) {
+        log.warn("Signing and encrypting the plain text message {} when sending it. It was put into the outbox before encryption was supported.",
+                deferredMessageLogArgument);
+        try {
+            Headers headers = new RecordHeaders(storedHeaders);
+            byte[] message = deferredMessage.getMessage();
+            byte[] key = deferredMessage.getKey();
+            signatureService.ifPresent(service -> {
+                service.injectSignature(headers, message, false);
+                if (key != null) {
+                    service.injectSignature(headers, key, true);
+                }
+            });
+            byte[] ciphertext = SerdeUtils.encryptValue(cryptoConfig.orElseThrow(), keyId, headers, message);
+            return new ProducerRecord<>(deferredMessage.getTopic(), null, null, key, ciphertext, headers);
+        } catch (Exception e) {
+            // The failure is marked as caused by the message: the message is marked as failed and can be resent after fixing the cause.
+            // A general failure would make the relay stop and retry the same message in every run, which blocks all messages behind it.
+            log.error("Failed signing and encrypting {}.", deferredMessageLogArgument, e);
+            throw DeferredMessageSendException.encryptionFailed(deferredMessage, e);
+        }
+    }
+
+    private static boolean isEncrypted(ProducerRecord<byte[], byte[]> producerRecord) {
+        return producerRecord.headers().lastHeader(JeapKafkaAvroSerdeCryptoConfig.ENCRYPTED_VALUE_HEADER_NAME) != null;
     }
 
     private void injectSignatureHeadersIfNeeded(ProducerRecord<byte[], byte[]> producerRecord, byte[] message, byte[] key) {
@@ -185,19 +273,19 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
         });
     }
 
-    private void convertException(DeferredMessage deferredMessage, Exception e) {
+    private DeferredMessageSendException toSendException(DeferredMessage deferredMessage, Exception e) {
         if (e instanceof KafkaException) {
             Throwable mostSpecificCause = ((KafkaException) e).getMostSpecificCause();
             if (mostSpecificCause instanceof InvalidTopicException) {
-                throw DeferredMessageSendException.invalidTopicException(deferredMessage, e);
+                return DeferredMessageSendException.invalidTopicException(deferredMessage, e);
             } else if (mostSpecificCause instanceof TopicAuthorizationException) {
-                throw DeferredMessageSendException.topicAuthorizationException(deferredMessage, e);
+                return DeferredMessageSendException.topicAuthorizationException(deferredMessage, e);
             } else if (mostSpecificCause instanceof RecordTooLargeException) {
-                throw DeferredMessageSendException.messageTooLargeException(deferredMessage, e);
+                return DeferredMessageSendException.messageTooLargeException(deferredMessage, e);
             }
         }
 
-        throw DeferredMessageSendException.generalSendException(deferredMessage, e);
+        return DeferredMessageSendException.generalSendException(deferredMessage, e);
     }
 
 }

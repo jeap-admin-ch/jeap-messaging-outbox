@@ -19,6 +19,7 @@ class OutboxBeanDefinitionFactory {
     GenericBeanDefinition createSerializerBeanDefinition(String clusterName) {
         GenericBeanDefinition beanDefinition = new GenericBeanDefinition();
         beanDefinition.setBeanClassName("ch.admin.bit.jeap.messaging.transactionaloutbox.messaging.KafkaAvroMessageSerializer");
+        beanDefinition.setAutowireMode(AbstractBeanDefinition.AUTOWIRE_CONSTRUCTOR);
         ConstructorArgumentValues constructorArgs = new ConstructorArgumentValues();
         String serdeBeanName = jeapKafkaBeanNames.getKafkaAvroSerdeProviderBeanName(clusterName);
         constructorArgs.addGenericArgumentValue(new RuntimeBeanReference(serdeBeanName));

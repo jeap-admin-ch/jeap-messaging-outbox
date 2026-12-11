@@ -55,6 +55,8 @@ class MetricsUpdateSchedulerIT {
         // and start the two seconds wait, therefore an additional fetch might happen.
         Mockito.verify(deferredMessageRepository, Mockito.atLeast(3)).countMessagesReadyToBeSent();
         Mockito.verify(deferredMessageRepository, Mockito.atMost(4)).countMessagesReadyToBeSent();
+        Mockito.verify(deferredMessageRepository, Mockito.atLeast(3)).findCreatedOfOldestWaitingMessage();
+        Mockito.verify(deferredMessageRepository, Mockito.atMost(4)).findCreatedOfOldestWaitingMessage();
         Mockito.verify(failedMessageRepository, Mockito.atLeast(3)).countFailedMessages(false);
         Mockito.verify(failedMessageRepository, Mockito.atMost(4)).countFailedMessages(false);
         Mockito.verify(failedMessageRepository, Mockito.atLeast(3)).countFailedMessages(true);

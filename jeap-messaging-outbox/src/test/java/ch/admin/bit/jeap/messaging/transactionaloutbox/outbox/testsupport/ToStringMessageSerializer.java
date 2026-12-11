@@ -13,6 +13,11 @@ public class ToStringMessageSerializer implements MessageSerializer {
     }
 
     @Override
+    public boolean isEncryptionRequired(Message message) {
+        return false;
+    }
+
+    @Override
     public byte[] serializeKey(Object key, String topic) {
         return key.toString().getBytes(StandardCharsets.UTF_8);
     }

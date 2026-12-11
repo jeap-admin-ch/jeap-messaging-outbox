@@ -69,6 +69,10 @@ public interface SpringDataJpaDeferredMessageRepository extends JpaRepository<De
     int countMessagesReadyToBeSent();
 
     @Transactional(readOnly = true)
+    @Query("SELECT MIN(d.created) FROM DeferredMessage d WHERE (d.sentImmediately IS NULL AND d.sentScheduled IS NULL AND d.failed IS NULL) OR d.resend = true")
+    ZonedDateTime findCreatedOfOldestWaitingMessage();
+
+    @Transactional(readOnly = true)
     int countByFailedIsNotNullAndResend(boolean resend);
 
     @Transactional(readOnly = true)

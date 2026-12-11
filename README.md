@@ -28,6 +28,7 @@ Start with [Getting started](docs/getting-started.md), then follow the links bel
 | Getting started (add the dependency, send a message)           | [docs/getting-started.md](docs/getting-started.md)         |
 | Architecture & the relay flow                                  | [docs/architecture.md](docs/architecture.md)               |
 | Sending messages (`TransactionalOutbox` API, delivery modes)   | [docs/sending-messages.md](docs/sending-messages.md)       |
+| Encryption and signing of messages                             | [docs/encryption-and-signing.md](docs/encryption-and-signing.md) |
 | Database schema & migrations                                   | [docs/database.md](docs/database.md)                       |
 | Failure handling & failed-message operations                   | [docs/failure-handling.md](docs/failure-handling.md)       |
 | Housekeeping & retention                                       | [docs/housekeeping.md](docs/housekeeping.md)               |

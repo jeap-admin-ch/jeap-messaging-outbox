@@ -20,8 +20,8 @@ outbox automatically.
 
 ## 2. Create the database schema
 
-The outbox stores messages in a `deferred_message` table and uses a `shedlock` table for scheduling.
-Add the [DDL](database.md) to your service's database migration (e.g. Flyway). If the `shedlock`
+The outbox stores messages in a `deferred_message` table, their headers in a `deferred_message_header` table and uses a `shedlock` table for scheduling.
+Add the [DDL](database.md), including the [header table](database.md#header-storage), to your service's database migration (e.g. Flyway). If the `shedlock`
 table already exists (for instance because you also use `@IdempotentMessageHandler`), do not create
 it twice.
 

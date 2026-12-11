@@ -5,6 +5,7 @@ public enum SendFailureReason {
     INVALID_TOPIC("invalid topic", true),
     UNAUTHORIZED_ON_TOPIC("unauthorized on topic", true),
     MESSAGE_TOO_LARGE("message too large", true),
+    ENCRYPTION_FAILED("encryption failed", true),
     GENERAL("general", false);
 
     public final String reason;

@@ -3,6 +3,7 @@ package ch.admin.bit.jeap.messaging.transactionaloutbox.outbox;
 public interface OutboxMetrics {
 
     String MESSAGES_READY_TO_BE_SENT_COUNTER = "outbox_messages_ready_to_be_sent_count";
+    String MESSAGES_OLDEST_WAITING_AGE_GAUGE = "outbox_messages_oldest_waiting_age_seconds";
     String MESSAGES_FAILED_COUNTER = "outbox_messages_failed_count";
     String MESSAGES_POST_COUNTER = "outbox_messages_post_total";
     String MESSAGES_TRANSMIT_TIMER = "outbox_messages_transmit";
@@ -39,6 +40,7 @@ public interface OutboxMetrics {
      * @param topic              the topic where the message will be sent
      * @param messageType        the type of the message
      * @param messageTypeVersion the version of the type of the message
+     * @param encrypted          whether the value of the sent message was encrypted
      */
-    void countMessagingSend(String bootstrapServers, String topic, String messageType, String messageTypeVersion);
+    void countMessagingSend(String bootstrapServers, String topic, String messageType, String messageTypeVersion, boolean encrypted);
 }

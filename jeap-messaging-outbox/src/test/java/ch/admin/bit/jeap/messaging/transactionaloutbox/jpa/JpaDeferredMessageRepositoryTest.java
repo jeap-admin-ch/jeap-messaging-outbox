@@ -66,6 +66,73 @@ class JpaDeferredMessageRepositoryTest {
     }
 
     @Test
+    void oldestWaitingMessageIsEmptyWithoutMessages() {
+        assertThat(jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage()).isEmpty();
+    }
+
+    @Test
+    void oldestWaitingMessageIgnoresSentAndFailedMessagesWithoutResend() {
+        DeferredMessage sentImmediately = jpaDeferredMessageRepository.save(createTestMessage(true));
+        DeferredMessage sentScheduled = jpaDeferredMessageRepository.save(createTestMessage(false));
+        DeferredMessage failed = jpaDeferredMessageRepository.save(createTestMessage(false));
+        testEntityManager.flush();
+        jpaDeferredMessageRepository.markSentImmediately(sentImmediately.getId(), ZonedDateTime.now());
+        jpaDeferredMessageRepository.markSentScheduled(sentScheduled.getId(), ZonedDateTime.now());
+        jpaDeferredMessageRepository.markFailed(failed.getId(), ZonedDateTime.now(), SendFailureReason.INVALID_TOPIC);
+
+        assertThat(jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage()).isEmpty();
+    }
+
+    @Test
+    void oldestWaitingMessageIsTheOldestPendingMessage() {
+        DeferredMessage older = jpaDeferredMessageRepository.save(createTestMessage(false));
+        testEntityManager.flush();
+        ReflectionTestUtils.setField(older, "created", ZonedDateTime.now().minusDays(3));
+        jpaDeferredMessageRepository.save(createTestMessage(false));
+        testEntityManager.flush();
+
+        var oldest = jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage();
+
+        assertThat(oldest).isPresent();
+        assertThat(oldest.get()).isBefore(ZonedDateTime.now().minusDays(2));
+    }
+
+    @Test
+    void oldestWaitingMessageIncludesFailedMessagesMarkedForResend() {
+        DeferredMessage failedForResend = jpaDeferredMessageRepository.save(createTestMessage(false));
+        testEntityManager.flush();
+        ReflectionTestUtils.setField(failedForResend, "created", ZonedDateTime.now().minusDays(5));
+        testEntityManager.flush();
+        jpaDeferredMessageRepository.markFailed(failedForResend.getId(), ZonedDateTime.now(), SendFailureReason.INVALID_TOPIC);
+        jpaDeferredMessageRepository.markForResend(failedForResend.getId(), true);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        var oldest = jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage();
+
+        assertThat(oldest).isPresent();
+        assertThat(oldest.get()).isBefore(ZonedDateTime.now().minusDays(4));
+    }
+
+    @Test
+    void oldestWaitingMessageIncludesSentMessagesMarkedForResend() {
+        DeferredMessage sent = jpaDeferredMessageRepository.save(createTestMessage(false));
+        testEntityManager.flush();
+        ReflectionTestUtils.setField(sent, "created", ZonedDateTime.now().minusDays(6));
+        testEntityManager.flush();
+        jpaDeferredMessageRepository.markSentScheduled(sent.getId(), ZonedDateTime.now().minusDays(5));
+        assertThat(jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage()).isEmpty();
+        jpaDeferredMessageRepository.markForResend(sent.getId(), true);
+        testEntityManager.flush();
+        testEntityManager.clear();
+
+        var oldest = jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage();
+
+        assertThat(oldest).isPresent();
+        assertThat(oldest.get()).isBefore(ZonedDateTime.now().minusDays(5));
+    }
+
+    @Test
     void testMarkSentImmediately() {
         final DeferredMessage deferredMessage = createTestMessage(true);
         final DeferredMessage persistedDeferredMessage = jpaDeferredMessageRepository.save(deferredMessage);
@@ -362,7 +429,7 @@ class JpaDeferredMessageRepositoryTest {
         Slice<Long> foundMessages = jpaDeferredMessageRepository.findSentImmediatelyBeforeOrSentScheduledBefore(dateTime, Pageable.ofSize(10));
 
         assertThat(foundMessages.getNumberOfElements()).isEqualTo(2);
-        assertThat(foundMessages.toSet()).containsExactly(deferredMessage1.getId(), deferredMessage2.getId());
+        assertThat(foundMessages.toSet()).containsExactlyInAnyOrder(deferredMessage1.getId(), deferredMessage2.getId());
 
     }
 
@@ -387,7 +454,7 @@ class JpaDeferredMessageRepositoryTest {
         Slice<Long> foundMessages = jpaDeferredMessageRepository.findSentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore(dateTime, Pageable.ofSize(10));
 
         assertThat(foundMessages.getNumberOfElements()).isEqualTo(2);
-        assertThat(foundMessages.toSet()).containsExactly(deferredMessage1.getId(), deferredMessage2.getId());
+        assertThat(foundMessages.toSet()).containsExactlyInAnyOrder(deferredMessage1.getId(), deferredMessage2.getId());
     }
 
     @Test

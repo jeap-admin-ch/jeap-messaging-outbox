@@ -10,7 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
-import org.springframework.beans.factory.annotation.Autowired;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.springframework.util.Assert;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +22,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
+import static ch.admin.bit.jeap.messaging.kafka.crypto.JeapKafkaAvroSerdeCryptoConfig.ENCRYPTED_VALUE_HEADER_NAME;
 import static net.logstash.logback.argument.StructuredArguments.kv;
 
 /**
@@ -63,18 +64,11 @@ public class TransactionalOutbox {
     private final Optional<OutboxMetrics> outboxMetrics;  // Collection of outbox metrics depends on a metrics setup being provided.
     private final OutboxTracing outboxTracing;
     private final List<JeapKafkaMessageCallback> callbacks;
+    private final OutboxMessageHeadersRepository messageHeadersRepository;
 
     private static final Set<String> RESERVED_HEADERS = Set.of(
             "jeap-sign", "jeap-sign-key", "jeap-cert", "traceparent", "tracestate", "b3",
-            "exemptfromproducercontractcheckmarker");
-
-    // Setter injection preserves the existing constructor for callers creating the outbox themselves.
-    private OutboxMessageHeadersRepository messageHeadersRepository;
-
-    @Autowired(required = false)
-    public void setMessageHeadersRepository(OutboxMessageHeadersRepository messageHeadersRepository) {
-        this.messageHeadersRepository = messageHeadersRepository;
-    }
+            "exemptfromproducercontractcheckmarker", ENCRYPTED_VALUE_HEADER_NAME);
 
     /**
      * Send the given message to the given topic. Sending will happen immediately after the surrounding transaction got committed.
@@ -129,7 +123,7 @@ public class TransactionalOutbox {
     }
 
     /**
-     * Send after commit with durable headers. Requires header storage when headers are nonempty.
+     * Send after commit with durable headers, which are stored in the table deferred_message_header.
      * Header order, duplicate names and null values are preserved; values are defensively copied.
      * Signing and tracing headers are managed by the framework and cannot be supplied here.
      *
@@ -235,15 +229,30 @@ public class TransactionalOutbox {
     }
 
     private void sendMessage(Message message, Object key, String topic, boolean sendImmediately, List<Header> headers) {
-        if (!headers.isEmpty() && messageHeadersRepository == null) {
-            throw new IllegalStateException("Outbox headers require jeap.messaging.transactional-outbox.headers-enabled=true "
-                    + "and the deferred_message_header table");
-        }
         ensurePublisherContract(message, topic);
-        byte[] serializedMessage = serializer.serializeMessage(message, topic);
-        byte[] serializedKey = Optional.ofNullable(key)
-                .map(nonNullKey -> serializer.serializeKey(nonNullKey, topic))
-                .orElse(null);
+        byte[] serializedMessage;
+        byte[] serializedKey;
+        if (serializer.isEncryptionRequired(message)) {
+            // Encrypted message types are signed and encrypted when put into the outbox, so they are never stored
+            // unencrypted. The signature and encryption headers are stored with the message and sent unchanged.
+            RecordHeaders serializerHeaders = new RecordHeaders();
+            serializedMessage = serializer.serializeMessage(message, topic, serializerHeaders);
+            serializedKey = Optional.ofNullable(key)
+                    .map(nonNullKey -> serializer.serializeKey(nonNullKey, topic, serializerHeaders))
+                    .orElse(null);
+            if (serializerHeaders.lastHeader(ENCRYPTED_VALUE_HEADER_NAME) == null) {
+                throw TransactionalOutboxException.encryptionMarkerMissing(message, topic);
+            }
+            List<Header> allHeaders = new ArrayList<>();
+            serializerHeaders.forEach(allHeaders::add);
+            allHeaders.addAll(headers);
+            headers = allHeaders;
+        } else {
+            serializedMessage = serializer.serializeMessage(message, topic);
+            serializedKey = Optional.ofNullable(key)
+                    .map(nonNullKey -> serializer.serializeKey(nonNullKey, topic))
+                    .orElse(null);
+        }
         DeferredMessage newDeferredMessage = DeferredMessage.builder()
                 .message(serializedMessage)
                 .key(serializedKey)
