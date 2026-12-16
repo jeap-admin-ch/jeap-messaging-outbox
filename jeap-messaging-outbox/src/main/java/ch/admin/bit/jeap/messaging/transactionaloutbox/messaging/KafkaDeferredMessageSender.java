@@ -13,9 +13,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.InvalidRecordException;
 import org.apache.kafka.common.errors.InvalidTopicException;
 import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
@@ -31,6 +34,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static ch.admin.bit.jeap.messaging.transactionaloutbox.outbox.OutboxMetrics.MESSAGES_TRANSMIT_TIMER;
@@ -133,17 +137,17 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
             description = "Outbox message transmits for immediate delivery.")
     @Override
     public void sendAsImmediate(DeferredMessage deferredMessage) {
-        send(deferredMessage, config.getMessageSendImmediatelyTimeout(), kafkaTemplateImmediateSending);
+        send(deferredMessage, config.getMessageSendImmediatelyTimeout(), kafkaTemplateImmediateSending, false);
     }
 
     @Timed(value = MESSAGES_TRANSMIT_TIMER, extraTags = {MESSAGE_DELIVERY_TYPE_TAG, MESSAGE_DELIVERY_TYPE_SCHEDULED},
             description = "Outbox message transmits for scheduled delivery.")
     @Override
     public void sendAsScheduled(DeferredMessage deferredMessage) {
-        send(deferredMessage, config.getMessageSendScheduledTimeout(), kafkaTemplateScheduledSending);
+        send(deferredMessage, config.getMessageSendScheduledTimeout(), kafkaTemplateScheduledSending, true);
     }
 
-    private void send(DeferredMessage deferredMessage, Duration sendTimeout, KafkaTemplate<byte[], byte[]> kafkaTemplate) {
+    private void send(DeferredMessage deferredMessage, Duration sendTimeout, KafkaTemplate<byte[], byte[]> kafkaTemplate, boolean sentByRelay) {
         final String topic = deferredMessage.getTopic();
         // "+ 500" -> grant the Kafka producer some time to raise its own expected specific timeout exception during the send future execution.
         final long sendFutureTimeoutMillis = sendTimeout.toMillis() + 500;
@@ -167,10 +171,10 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
             } catch (InterruptedException ie) {
                 log.error("Failed sending {}.", deferredMessageLogArgument);
                 Thread.currentThread().interrupt();
-                throw toSendException(deferredMessage, ie);
+                throw convertException(deferredMessage, ie, sentByRelay);
             } catch (Exception e) {
                 log.error("Failed sending {}.", deferredMessageLogArgument);
-                throw toSendException(deferredMessage, e);
+                throw convertException(deferredMessage, e, sentByRelay);
             }
         }
     }
@@ -180,7 +184,7 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
             return messageHeadersRepository.findHeaders(deferredMessage.getId());
         } catch (Exception e) {
             log.error("Failed loading the stored headers of {}.", deferredMessageLogArgument, e);
-            throw toSendException(deferredMessage, e);
+            throw DeferredMessageSendException.generalSendException(deferredMessage, e);
         }
     }
 
@@ -206,7 +210,7 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
             throw e; // already has its failure reason
         } catch (RuntimeException e) {
             log.error("Failed preparing {} for sending.", deferredMessageLogArgument, e);
-            throw toSendException(deferredMessage, e);
+            throw DeferredMessageSendException.generalSendException(deferredMessage, e);
         }
     }
 
@@ -273,19 +277,29 @@ class KafkaDeferredMessageSender implements DeferredMessageSender {
         });
     }
 
-    private DeferredMessageSendException toSendException(DeferredMessage deferredMessage, Exception e) {
-        if (e instanceof KafkaException) {
-            Throwable mostSpecificCause = ((KafkaException) e).getMostSpecificCause();
-            if (mostSpecificCause instanceof InvalidTopicException) {
-                return DeferredMessageSendException.invalidTopicException(deferredMessage, e);
-            } else if (mostSpecificCause instanceof TopicAuthorizationException) {
-                return DeferredMessageSendException.topicAuthorizationException(deferredMessage, e);
-            } else if (mostSpecificCause instanceof RecordTooLargeException) {
-                return DeferredMessageSendException.messageTooLargeException(deferredMessage, e);
-            }
-        }
+    /**
+     * Some errors do not prove that the message itself cannot be sent: a topic the producer does not find may just have
+     * been created, and an invalid record can make other records sent concurrently in the same batch fail. The immediate
+     * sending therefore treats them as general errors and leaves the message to the relay, which tries again later with
+     * its own producer and sends one message at a time. The relay has to decide, as the message would block the messages
+     * behind it otherwise.
+     */
+    static DeferredMessageSendException convertException(DeferredMessage deferredMessage, Exception e, boolean sentByRelay) {
+        // Errors the broker reports in response to a send request are wrapped by the send future.
+        final Throwable sendError = e instanceof ExecutionException ? e.getCause() : e;
+        final Throwable cause = sendError instanceof KafkaException kafkaException ? kafkaException.getMostSpecificCause() : sendError;
 
-        return DeferredMessageSendException.generalSendException(deferredMessage, e);
+        return switch (cause) {
+            case InvalidTopicException _ -> DeferredMessageSendException.invalidTopicException(deferredMessage, e);
+            // Only if the producer timed out waiting for the metadata of the topic. If a broker reports the topic as
+            // unknown in response to a send request, the producer knows the topic and the error may be temporary.
+            case UnknownTopicOrPartitionException _ when sentByRelay && sendError.getCause() instanceof TimeoutException ->
+                    DeferredMessageSendException.invalidTopicException(deferredMessage, e);
+            case TopicAuthorizationException _ -> DeferredMessageSendException.topicAuthorizationException(deferredMessage, e);
+            case RecordTooLargeException _ -> DeferredMessageSendException.messageTooLargeException(deferredMessage, e);
+            case InvalidRecordException _ when sentByRelay -> DeferredMessageSendException.invalidRecordException(deferredMessage, e);
+            case null, default -> DeferredMessageSendException.generalSendException(deferredMessage, e);
+        };
     }
 
 }

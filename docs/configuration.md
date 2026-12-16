@@ -35,7 +35,7 @@ be read. There is no property to switch this off.
 | `message-send-scheduled-max-block-time` | `PT15S`  | Duration | Max time to wait for Kafka to start sending (producer `max.block.ms`) in the relay                              |
 | `scheduled-relay-enabled`               | `true`   | boolean  | Enable the background relay process. Disable to run dedicated relay instances elsewhere                         |
 | `poll-delay`                            | `PT2S`   | Duration | Delay between relay polls (also used as the scheduler fixed delay and the relay backoff)                        |
-| `continuous-relay-timeout`              | `PT5M`   | Duration | Max time the relay keeps sending without interruption before yielding. Bounds how long it holds the relay lock  |
+| `continuous-relay-timeout`              | `PT5M`   | Duration | Time after which the relay fetches no further batch and yields. The current batch is still completed            |
 | `message-relay-batch-size`              | `5`      | int      | Max number of messages the relay reads and sends per batch                                                      |
 
 ## Housekeeping & retention
@@ -46,7 +46,7 @@ be read. There is no property to switch this off.
 | `house-keeping-page-size`           | `500`         | int      | Page size for housekeeping delete queries                                  |
 | `house-keeping-max-pages`           | `100000`      | int      | Max pages per run (`page-size * max-pages` = max deletes per kind per run) |
 | `sent-message-retention-duration`   | `P2D`         | Duration | How long successfully sent messages are kept before deletion               |
-| `unsent-message-retention-duration` | `P30D`        | Duration | How long not-yet-sent messages are kept before deletion                    |
+| `unsent-message-retention-duration` | `P30D`        | Duration | How long not-yet-sent messages are kept before deletion. A short duration can lead to message loss, see [Housekeeping & retention](housekeeping.md) |
 
 ## Metrics
 

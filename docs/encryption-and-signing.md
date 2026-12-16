@@ -69,7 +69,8 @@ is unavailable, resends of failed messages, and the `unsent-message-retention-du
 [housekeeping](housekeeping.md). Do this before the old certificate expires.
 
 The gauge `outbox_messages_oldest_waiting_age_seconds` shows how long the oldest message that the relay will still send (not
-sent yet and not failed, or marked for a resend) has been in the outbox. Alert on a **fixed threshold** of this gauge that is shorter
+sent yet and not failed, or marked for a resend) has been in the outbox. It does not count messages sent with `sendMessage(..)`
+that have no `schedule_after`, unless they are marked for a resend, because the relay does not send them. Alert on a **fixed threshold** of this gauge that is shorter
 than the time the old certificate stays valid after a rotation, and rotate the certificate early enough for that. Do not compare it with
 `jeap_messaging_signature_certificate_days_remaining`: that metric shows the validity of the current certificate and jumps up after a
 rotation, while waiting encrypted messages are still signed with the old certificate, so such an alert would stay silent in exactly the
@@ -100,6 +101,9 @@ bytes without encryption headers. The sending instance recognizes them by the mi
 encrypts them when it sends them, and logs a warning for each of these messages. Nothing has to be emptied before the update.
 Keep in mind:
 
+- A missing encryption marker does not prove that a message is stored as plain Avro bytes: if the outbox was called after the
+  commit or rollback of the surrounding transaction, the versions 19.0.0 to 19.2.0 could store an already encrypted message
+  without its headers. Do not resend such a message, it would be encrypted a second time. Create it again from the business data.
 - The sending instance needs access to the key service. If signing or encrypting a message fails, for example
   because the access to the key is not permitted or the key service is unavailable, it marks that message as failed with the reason
   `ENCRYPTION_FAILED`. The message is not sent in plain text, a failing message does not block the relay and the

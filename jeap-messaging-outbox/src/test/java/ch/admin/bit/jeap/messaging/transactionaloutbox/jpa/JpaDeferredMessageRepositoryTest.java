@@ -1,7 +1,6 @@
 package ch.admin.bit.jeap.messaging.transactionaloutbox.jpa;
 
 import ch.admin.bit.jeap.messaging.transactionaloutbox.outbox.*;
-import lombok.SneakyThrows;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -95,6 +94,27 @@ class JpaDeferredMessageRepositoryTest {
 
         assertThat(oldest).isPresent();
         assertThat(oldest.get()).isBefore(ZonedDateTime.now().minusDays(2));
+    }
+
+    @Test
+    void oldestWaitingMessageIgnoresImmediateMessageWithoutScheduleAfterUntilMarkedForResend() {
+        DeferredMessage stranded = jpaDeferredMessageRepository.save(createTestMessage(true));
+        testEntityManager.flush();
+
+        assertThat(jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage()).isEmpty();
+
+        jpaDeferredMessageRepository.markForResend(stranded.getId(), true);
+
+        assertThat(jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage()).isPresent();
+    }
+
+    @Test
+    void oldestWaitingMessageIncludesImmediateMessageWithScheduleAfterInTheFuture() {
+        DeferredMessage immediate = jpaDeferredMessageRepository.save(createTestMessage(true));
+        testEntityManager.flush();
+        jpaDeferredMessageRepository.setScheduleAfter(immediate.getId(), ZonedDateTime.now().plusHours(1));
+
+        assertThat(jpaDeferredMessageRepository.findCreatedOfOldestWaitingMessage()).isPresent();
     }
 
     @Test
@@ -366,7 +386,6 @@ class JpaDeferredMessageRepositoryTest {
                 .containsExactly(fm2r, fm3r);
     }
 
-    @SneakyThrows
     @Test
     void testDelete() {
         assertThat(springDataJpaDeferredMessageRepository.findAll()).isEmpty();
@@ -377,9 +396,8 @@ class JpaDeferredMessageRepositoryTest {
         final DeferredMessage deferredMessage3 = createTestMessage(false);
         final DeferredMessage deferredMessage4 = createTestMessage(true);
         final DeferredMessage deferredMessage5 = createTestMessage(false);
-        Thread.sleep(1000); // Creation timestamp of message 6 will be 1s later than the creation timestamps of messages 1 to 5
+        ReflectionTestUtils.setField(deferredMessage5, "created", ZonedDateTime.now().minusSeconds(1)); // 1s before message 6, the other unsent message
         final DeferredMessage deferredMessage6 = createTestMessage(true);
-        final ZonedDateTime afterMessage6Created = ZonedDateTime.now();
 
         jpaDeferredMessageRepository.save(deferredMessage1);
         jpaDeferredMessageRepository.save(deferredMessage2);
@@ -402,7 +420,7 @@ class JpaDeferredMessageRepositoryTest {
         assertThat(allRemainingMessages.stream().map(DeferredMessage::getId).toList())
                 .containsOnly(deferredMessage1.getId(), deferredMessage2.getId(), deferredMessage5.getId(), deferredMessage6.getId());
 
-        Slice<Long> sentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore = jpaDeferredMessageRepository.findSentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore(afterMessage6Created.minus(Duration.ofMillis(500)), Pageable.ofSize(10));
+        Slice<Long> sentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore = jpaDeferredMessageRepository.findSentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore(deferredMessage6.getCreated().minus(Duration.ofMillis(500)), Pageable.ofSize(10));
         int numUnsentDeleted = sentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore.getNumberOfElements();
         jpaDeferredMessageRepository.deleteAllById(sentImmediatelyIsNullAndSentScheduledIsNullAndCreatedBefore.toSet());
 

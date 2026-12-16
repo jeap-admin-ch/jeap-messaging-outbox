@@ -8,6 +8,8 @@ import jakarta.persistence.TypedQuery;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Slice;
+import org.springframework.orm.jpa.EntityManagerFactoryUtils;
+import org.springframework.orm.jpa.EntityManagerProxy;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +35,17 @@ class JpaDeferredMessageRepository implements DeferredMessageRepository, FailedM
 
     @PersistenceContext
     private final EntityManager entityManager;
+
+    @Override
+    public boolean isJoinedToTransaction() {
+        // Ask the JPA provider and not Spring's proxies: the proxy of an EntityManager opened by spring.jpa.open-in-view does not
+        // know about a transaction started by the transaction manager and answers with false.
+        EntityManager current = EntityManagerFactoryUtils.getTransactionalEntityManager(entityManager.getEntityManagerFactory());
+        if (current instanceof EntityManagerProxy proxy) {
+            current = proxy.getTargetEntityManager();
+        }
+        return current != null && current.isJoinedToTransaction();
+    }
 
     @Override
     public DeferredMessage getById(long id) {

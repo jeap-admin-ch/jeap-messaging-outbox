@@ -81,9 +81,9 @@ public class DeferredMessage {
     public static DeferredMessage createDeferredMessage(@NonNull byte[] message, byte[] key, String clusterName, @NonNull String topic,
                                                         @NonNull String messageId, @NonNull String messageIdempotenceId,
                                                         @NonNull String messageTypeName, String messageTypeVersion,
-                                                        boolean sendImmediately, OutboxTraceContext traceContext) {
+                                                        boolean sendImmediately, ZonedDateTime scheduleAfter, OutboxTraceContext traceContext) {
         return new DeferredMessage(null, message, key, clusterName, topic, messageId, messageIdempotenceId, messageTypeName, messageTypeVersion,
-                ZonedDateTime.now(), sendImmediately, null, null, null, null, null, false, traceContext);
+                ZonedDateTime.now(), sendImmediately, scheduleAfter, null, null, null, null, false, traceContext);
     }
 
     @Override

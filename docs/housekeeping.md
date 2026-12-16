@@ -28,8 +28,12 @@ and minimizing lock duration). The maximum number of messages deleted per kind i
 | `house-keeping-page-size`           | `500`         | Page size of the delete queries                      |
 | `house-keeping-max-pages`           | `100000`      | Max pages per run (caps how much one run can delete) |
 
-Note: a longer `unsent-message-retention-duration` keeps [failed](failure-handling.md) messages around
-long enough to be investigated and resent before they are purged.
+**A short `unsent-message-retention-duration` can lead to message loss.** The housekeeping deletes unsent
+messages for good once they are older than this duration, even if the relay has not been able to send them
+yet. They are not forwarded to the error handling service, and no copy is kept. The duration must therefore
+be well above the time it can take until a message is sent, including outages of the Kafka broker or of the
+relay, and it must leave enough time to investigate and resend [failed](failure-handling.md) messages. We
+recommend keeping the default of 30 days. Avoid very short durations, e.g. less than one day, outside of tests.
 
 ## Related
 

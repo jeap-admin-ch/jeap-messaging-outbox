@@ -73,15 +73,16 @@ CREATE TABLE shedlock
 | `message_type_name` / `message_type_version` | The message type and its generated version                                                                 |
 | `created`                                    | When the message was put into the outbox                                                                   |
 | `send_immediately`                           | Whether immediate (`true`) or scheduled (`false`) delivery was requested                                   |
-| `schedule_after`                             | Earliest time the relay should pick the message up (set for immediate messages before commit)              |
+| `schedule_after`                             | Earliest time the relay should pick an immediate message up (provisional on insert, final before commit)   |
 | `sent_immediately`                           | Timestamp of a successful immediate send (null until sent)                                                 |
 | `sent_scheduled`                             | Timestamp of a successful relay send (null until sent)                                                     |
 | `failed` / `fail_reason`                     | When and why the message was marked failed (see [Failure handling](failure-handling.md))                   |
 | `resend`                                     | Whether a failed message was re-enabled for the relay                                                      |
 | `trace_*` / `sampled`                        | The captured trace context, restored when the message is relayed so the send span joins the original trace |
 
-A message counts as *ready to be sent* once it is past its `schedule_after`, not yet sent (`sent_immediately`
-and `sent_scheduled` both null) and not failed.
+A message counts as *ready to be sent* if it is not yet sent (`sent_immediately` and `sent_scheduled` both
+null), not failed and, if it was to be sent immediately, past its `schedule_after`. A message marked with
+`resend` is always ready to be sent.
 
 ## Header storage
 

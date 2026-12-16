@@ -3,7 +3,9 @@
 Messages are sent through the `TransactionalOutbox` bean. All send methods require an active
 transaction (they are annotated `@Transactional(propagation = Propagation.MANDATORY)`) and validate
 the message's producer contract before persisting it. The message is stored in the same transaction
-as your business data and only delivered after that transaction commits.
+as your business data and only delivered after that transaction commits. The transaction must not be
+read-only (e.g. `@Transactional(readOnly = true)`): depending on the database, the send methods then fail
+with an exception, or the message can get lost without any notice.
 
 ## API
 
@@ -42,8 +44,10 @@ the duration of the send, which matters if Kafka is unavailable or slow — tune
 `message-send-immediately-timeout` and `message-send-immediately-max-block-time` to bound this.
 
 If the immediate send fails, it is abandoned and the message is left in the table for the background
-relay to deliver later. Because of this, **at least one relay process must always be running**, even
-when all messages are sent with `sendMessage(..)`.
+relay to deliver later, together with the remaining messages of the transaction. Because of this, **at
+least one relay process must always be running**, even when all messages are sent with `sendMessage(..)`.
+Only if the failure is classified as [message-specific](failure-handling.md#message-specific-failures-failed-messages),
+the message is marked as failed instead, and the immediate sending continues with the next message.
 
 ### Scheduled delivery (`sendMessageScheduled`)
 
@@ -51,6 +55,20 @@ Pros: the request thread is not burdened with the actual send, which helps when 
 higher latency (the relay polls only every `poll-delay`, and messages are sent in insertion order, so
 a new message waits behind older unsent ones) and limited throughput (only one relay sends at a time,
 no parallelism).
+
+### Fallback to the relay
+
+The relay must not pick up a message while it is still being sent immediately. The outbox therefore
+reserves time for the immediate sending: the relay only picks up a message sent with `sendMessage(..)`
+after its `schedule_after`. The time reserved per message is `message-send-immediately-max-block-time`
+plus `message-send-immediately-timeout` (20 seconds by default).
+
+- Right before the commit the outbox sets `schedule_after` to the current time plus the time reserved
+  per message multiplied by the number of messages the transaction sends immediately.
+- Until then a provisional value applies, which is set when the message is put into the outbox: the
+  current time plus ten times the time reserved per message (200 seconds by default). It only remains in
+  effect if the outbox cannot set the exact value, that is without transaction synchronization or if the
+  message is put into the outbox while the transaction is already being committed.
 
 ## Do not send while a transaction completes
 
@@ -73,13 +91,30 @@ published.
 
 The reasons:
 
-- **After the commit or rollback** the message is not reliably stored and can get lost, while `onSend`
-  callbacks may still be invoked for it and it may even be sent once.
+- **After the commit or rollback** the message is not reliably stored: it usually gets lost, while `onSend`
+  callbacks may still be invoked for it and it may even be sent once. But it can also be stored by a later
+  transaction that uses the same `EntityManager` (for example in a web request with
+  `spring.jpa.open-in-view`, the default of Spring Boot) and then be sent by the relay, possibly a second
+  time.
 - **Before the commit** (for example in `beforeCommit()` or in a listener of the phase `BEFORE_COMMIT`)
-  the message is stored if the transaction commits, but the outbox does not guarantee the immediate
-  sending, its fallback to the relay and the `onSend` callbacks for it.
+  the message is stored if the transaction commits, and it is left to the relay if it is not sent
+  immediately. But the outbox can then not determine the time reserved for the immediate sending exactly
+  (see [Fallback to the relay](#fallback-to-the-relay)), and it does not guarantee the `onSend` callbacks.
 
-The outbox logs a warning where it notices such a use. It cannot detect all cases.
+If the outbox is called after the commit or rollback without a new transaction, it logs an error with the
+id, the type and the topic of the message. What happens to the message depends on its headers:
+
+- Messages whose headers have to be stored, i.e. messages with [Kafka headers](#kafka-headers) and messages of
+  [encrypted message types](encryption-and-signing.md), are rejected with a `TransactionalOutboxException`
+  and are not stored. Otherwise they could be stored later without their headers.
+- For all other messages the outbox does not throw an exception itself. Check whether the message has been
+  stored or sent nevertheless before you send it again. A `No active transaction` exception can still occur
+  for `sendMessage(..)` if it is called by a transactional method that joins the completed transaction.
+
+Thrown in the `afterCommit()` of a `TransactionSynchronization`, these exceptions reach the caller although the commit
+succeeded, and the other messages of the transaction may be left to the relay. Thrown in a `@TransactionalEventListener` of
+the phase `AFTER_COMMIT`, `AFTER_ROLLBACK` or `AFTER_COMPLETION`, or in an `afterCompletion()`, they do not reach the caller:
+Spring catches and only logs them. The outbox does not report calls before the commit.
 
 ## `onSend` callbacks
 
@@ -97,7 +132,7 @@ message is transmitted.
 | Callback failure  | An exception thrown by a callback is logged; the commit, the other callbacks and the sending are not affected                                    |
 | Send failure      | The callbacks have already been invoked when the immediate sending starts, so a failing send does not affect them                                 |
 
-Up to version 19.1.0 the callbacks were invoked while the message was put into the outbox, that is
+Up to version 19.2.0 the callbacks were invoked while the message was put into the outbox, that is
 before the commit and also for transactions that were rolled back afterwards.
 
 A callback is a notification for observers and should not send messages. If it does put a message
@@ -138,9 +173,10 @@ Things to be aware of:
   but this order is not guaranteed.
 - **No transaction synchronization**: without an active Spring transaction synchronization (for example
   a transaction manager configured with `SYNCHRONIZATION_NEVER`) no callback is invoked and, if there
-  are callback beans, a warning is logged. The immediate sending is skipped in this case as well, and a
-  message sent with `sendMessage(..)` is then not picked up by the relay either. Use
-  `sendMessageScheduled(..)` in such a setup.
+  are callback beans, a warning is logged. The immediate sending is skipped in this case as well: a
+  message sent with `sendMessage(..)` is left to the relay, which picks it up only after the provisional
+  delay (see [Fallback to the relay](#fallback-to-the-relay)). Use `sendMessageScheduled(..)` in such a
+  setup, which does not have this delay.
 - **`Error`s**: a `java.lang.Error` thrown by a callback is not caught by the outbox. The commit is not
   affected, but the remaining callbacks of the transaction and the immediate sending are skipped (the
   relay delivers the messages later), and the error usually reaches the caller of the commit.

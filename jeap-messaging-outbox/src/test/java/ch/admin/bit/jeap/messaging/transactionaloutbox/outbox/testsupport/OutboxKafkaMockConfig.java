@@ -21,7 +21,7 @@ public class OutboxKafkaMockConfig {
 
     @Bean
     OutboxMessageHeadersRepository outboxMessageHeadersRepository() {
-        // These tests use no database schema for headers and send no headers
+        // These tests do not store headers in the database
         return Mockito.mock(OutboxMessageHeadersRepository.class);
     }
 

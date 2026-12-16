@@ -50,6 +50,13 @@ public class TransactionalOutboxException extends RuntimeException {
                 m.getType().getName(), m.getIdentity().getId(), topic));
     }
 
+    public static TransactionalOutboxException noActiveTransactionToStoreHeaders(Message m, String topic) {
+        return new TransactionalOutboxException(String.format("Message with type '%s', id '%s' for topic '%s' has not been stored in the outbox, because " +
+                        "its headers can only be stored within an active database transaction. The surrounding transaction has probably already been committed " +
+                        "or rolled back.",
+                m.getType().getName(), m.getIdentity().getId(), topic));
+    }
+
     public static TransactionalOutboxException deferredMessageNotFoundInOutbox(long deferredMessageId) {
         String errorMessage = String.format("There is no deferred message stored in the outbox with id %s.", deferredMessageId);
         return new TransactionalOutboxException(errorMessage);

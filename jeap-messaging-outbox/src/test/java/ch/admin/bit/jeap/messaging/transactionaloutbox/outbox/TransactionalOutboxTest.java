@@ -4,10 +4,12 @@ import ch.admin.bit.jeap.messaging.kafka.contract.ContractsValidator;
 import ch.admin.bit.jeap.messaging.kafka.contract.NoContractException;
 import ch.admin.bit.jeap.messaging.kafka.properties.KafkaProperties;
 import ch.admin.bit.jeap.messaging.model.MessageType;
+import ch.admin.bit.jeap.messaging.transactionaloutbox.config.TransactionalOutboxConfigurationProperties;
 import ch.admin.bit.jeap.messaging.transactionaloutbox.outbox.testsupport.StringMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
@@ -18,6 +20,8 @@ import org.apache.kafka.common.header.Headers;
 import org.apache.kafka.common.header.internals.RecordHeaders;
 import ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository;
 
+import java.time.Duration;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -49,14 +53,16 @@ class TransactionalOutboxTest {
     AfterCommitMessageCallbackInvoker afterCommitMessageCallbackInvoker;
 
     OutboxMessageHeadersRepository headersRepository = mock(OutboxMessageHeadersRepository.class);
+    TransactionalOutboxConfigurationProperties config = new TransactionalOutboxConfigurationProperties();
 
     TransactionalOutbox transactionalOutbox;
 
     @BeforeEach
     void setUp() {
+        lenient().doReturn(true).when(deferredMessageRepository).isJoinedToTransaction();
         transactionalOutbox = new TransactionalOutbox(KafkaProperties.DEFAULT_CLUSTER, serializer,
                 deferredMessageRepository, failedMessageRepository, afterCommitMessageSender,
-                contractsValidator, Optional.empty(), outboxTracing, afterCommitMessageCallbackInvoker, headersRepository);
+                contractsValidator, Optional.empty(), outboxTracing, afterCommitMessageCallbackInvoker, headersRepository, config);
     }
 
     @Test
@@ -102,6 +108,38 @@ class TransactionalOutboxTest {
     }
 
     @Test
+    void testSend_WhenSentImmediately_ThenSavedWithProvisionalScheduleAfterForTenMessages() {
+        config.setMessageSendImmediatelyMaxBlockTime(Duration.ofSeconds(2));
+        config.setMessageSendImmediatelyTimeout(Duration.ofSeconds(4));
+        final Duration provisionalRelayDelay = Duration.ofSeconds(60);
+        doReturn(new byte[0]).when(serializer).serializeMessage(any(), any());
+        doReturn(deferredMessage).when(deferredMessageRepository).save(any());
+
+        final ZonedDateTime beforeSend = ZonedDateTime.now();
+        transactionalOutbox.sendMessage(StringMessage.from("test-message"), "topic");
+        final ZonedDateTime afterSend = ZonedDateTime.now();
+
+        assertThat(captureSavedMessage().getScheduleAfter())
+                .isBetween(beforeSend.plus(provisionalRelayDelay), afterSend.plus(provisionalRelayDelay));
+    }
+
+    @Test
+    void testSend_WhenSentScheduled_ThenSavedWithoutScheduleAfter() {
+        doReturn(new byte[0]).when(serializer).serializeMessage(any(), any());
+        doReturn(deferredMessage).when(deferredMessageRepository).save(any());
+
+        transactionalOutbox.sendMessageScheduled(StringMessage.from("test-message"), "topic");
+
+        assertThat(captureSavedMessage().getScheduleAfter()).isNull();
+    }
+
+    private DeferredMessage captureSavedMessage() {
+        ArgumentCaptor<DeferredMessage> savedMessage = ArgumentCaptor.forClass(DeferredMessage.class);
+        verify(deferredMessageRepository).save(savedMessage.capture());
+        return savedMessage.getValue();
+    }
+
+    @Test
     void rejectsFrameworkManagedHeaders() {
         for (String name : List.of("jeap-sign", "jeap-cert", "jeap-sign-key", "traceparent", "tracestate", "b3", "X-B3-TraceId", "jeap_encrypted_value")) {
             var headers = new RecordHeaders().add(name, new byte[]{1});
@@ -109,6 +147,37 @@ class TransactionalOutboxTest {
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("managed by the framework");
         }
         verifyNoInteractions(deferredMessageRepository, serializer, afterCommitMessageSender, afterCommitMessageCallbackInvoker);
+    }
+
+    @Test
+    void messageWithHeadersIsRejectedBeforeItIsSavedWithoutActiveTransaction() {
+        var message = StringMessage.from("test");
+        doReturn(false).when(deferredMessageRepository).isJoinedToTransaction();
+        doReturn(new byte[0]).when(serializer).serializeMessage(any(), any());
+        var headers = new RecordHeaders().add("custom", new byte[]{1});
+
+        assertThatThrownBy(() -> transactionalOutbox.sendMessage(message, null, "topic", headers))
+                .isInstanceOf(TransactionalOutboxException.class).hasMessageContaining("has not been stored in the outbox");
+
+        verify(deferredMessageRepository, never()).save(any());
+        verifyNoInteractions(headersRepository, afterCommitMessageSender, afterCommitMessageCallbackInvoker);
+    }
+
+    @Test
+    void encryptedMessageIsRejectedBeforeItIsSavedWithoutActiveTransaction() {
+        var message = StringMessage.from("test");
+        doReturn(false).when(deferredMessageRepository).isJoinedToTransaction();
+        doReturn(true).when(serializer).isEncryptionRequired(message);
+        doAnswer(invocation -> {
+            invocation.<Headers>getArgument(2).add("jeap_encrypted_value", new byte[]{1});
+            return new byte[]{1};
+        }).when(serializer).serializeMessage(eq(message), eq("topic"), any(Headers.class));
+
+        assertThatThrownBy(() -> transactionalOutbox.sendMessage(message, "topic"))
+                .isInstanceOf(TransactionalOutboxException.class).hasMessageContaining("has not been stored in the outbox");
+
+        verify(deferredMessageRepository, never()).save(any());
+        verifyNoInteractions(headersRepository, afterCommitMessageSender, afterCommitMessageCallbackInvoker);
     }
 
     @Test

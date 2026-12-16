@@ -16,7 +16,7 @@ and stay at their initial value. Read them from an instance that runs the relay.
 | Name                                     | Type    | Description                                                                             |
 |------------------------------------------|---------|-----------------------------------------------------------------------------------------|
 | `outbox_messages_ready_to_be_sent_count` | Gauge   | Number of messages ready to be relayed (the outbox "lag")                               |
-| `outbox_messages_oldest_waiting_age_seconds` | Gauge | Age in seconds of the oldest message that the relay will still send: not sent yet and not failed, or marked for a resend (0 if none). Alert on a fixed threshold, see below |
+| `outbox_messages_oldest_waiting_age_seconds` | Gauge | Age in seconds of the oldest message that the relay will still send: not sent yet and not failed, or marked for a resend (0 if none). Messages sent with `sendMessage(..)` that have no `schedule_after` only count if they are marked for a resend, because the relay does not send them otherwise. Alert on a fixed threshold, see below |
 | `outbox_messages_failed_count`           | Gauge   | Number of messages in state `failed`, split by tag `resend_status`                      |
 | `outbox_messages_post_total`             | Counter | Number of messages posted to the outbox, split by tags `delivery_type` and `tx_status`  |
 | `outbox_messages_transmit`               | Timer   | Count and duration of messages actually transmitted to Kafka, tagged by `delivery_type` |

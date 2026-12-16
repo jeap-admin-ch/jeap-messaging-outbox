@@ -248,6 +248,9 @@ class TransactionalOutboxOnSendCallbackIT {
 
     @Test
     void whenTransactionSynchronizationNotAvailable_thenMessagesCommittedButCallbacksNotInvokedAndWarningLogged(CapturedOutput output) {
+        // Temporarily reconfigures the transaction manager shared by all tests using the same (cached) application context.
+        // This only works as long as the tests of a JVM run one after the other. With parallel test execution, the
+        // transactions of other tests could run without synchronization, too.
         AbstractPlatformTransactionManager manager = (AbstractPlatformTransactionManager) transactionManager;
         int transactionSynchronization = manager.getTransactionSynchronization();
         manager.setTransactionSynchronization(AbstractPlatformTransactionManager.SYNCHRONIZATION_NEVER);

@@ -10,6 +10,13 @@ import java.util.Set;
 
 public interface DeferredMessageRepository {
 
+    /**
+     * @return <code>true</code> if messages saved now take part in an active database transaction. <code>false</code> if
+     * there is none, e.g. because the surrounding transaction has already been committed or rolled back and is only
+     * being cleaned up. A message saved then is not reliably stored.
+     */
+    boolean isJoinedToTransaction();
+
     DeferredMessage getById(long id);
 
     DeferredMessage save(DeferredMessage deferredMessage);
@@ -38,7 +45,8 @@ public interface DeferredMessageRepository {
 
     /**
      * @return the creation time of the oldest message that the relay will still send: not sent yet and not failed, or marked for
-     * a resend (also if it was sent before or failed). Empty if there is no such message.
+     * a resend (also if it was sent before or failed). Empty if there is no such message. Immediate messages without a
+     * <code>scheduleAfter</code> are ignored unless they are marked for a resend, because the relay never picks them up.
      */
     Optional<ZonedDateTime> findCreatedOfOldestWaitingMessage();
 

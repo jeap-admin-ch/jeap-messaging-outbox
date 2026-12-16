@@ -31,6 +31,6 @@ public class DeferredMessageLogArgument implements StructuredArgument {
 
     @Override
     public String toString() {
-        return String.format("deferred message (deferredMessageId=%s)", deferredMessage.getId());
+        return String.format("deferred message (deferredMessageId=%s, messageId=%s)", deferredMessage.getId(), deferredMessage.getMessageId());
     }
 }

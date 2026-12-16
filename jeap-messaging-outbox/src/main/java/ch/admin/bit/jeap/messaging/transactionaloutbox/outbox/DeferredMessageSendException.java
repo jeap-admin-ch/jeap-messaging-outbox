@@ -18,7 +18,7 @@ public class DeferredMessageSendException extends RuntimeException {
     }
 
     public static DeferredMessageSendException invalidTopicException(DeferredMessage dm, Exception e) {
-        final String message = String.format("Illegal topic '%s' on %s.", dm.getTopic(), DeferredMessageLogArgument.from(dm));
+        final String message = String.format("Invalid or missing topic '%s' on %s.", dm.getTopic(), DeferredMessageLogArgument.from(dm));
         return new DeferredMessageSendException(message, e, SendFailureReason.INVALID_TOPIC);
     }
 
@@ -30,6 +30,11 @@ public class DeferredMessageSendException extends RuntimeException {
     public static DeferredMessageSendException messageTooLargeException(DeferredMessage dm, Exception e) {
         final String message = String.format("Message too large for topic '%s': %s.", dm.getTopic(), DeferredMessageLogArgument.from(dm));
         return new DeferredMessageSendException(message, e, SendFailureReason.MESSAGE_TOO_LARGE);
+    }
+
+    public static DeferredMessageSendException invalidRecordException(DeferredMessage dm, Exception e) {
+        final String message = String.format("Message rejected as invalid by topic '%s': %s.", dm.getTopic(), DeferredMessageLogArgument.from(dm));
+        return new DeferredMessageSendException(message, e, SendFailureReason.INVALID_RECORD);
     }
 
     public static DeferredMessageSendException generalSendException(DeferredMessage dm, Exception e) {

@@ -33,7 +33,9 @@ import static net.logstash.logback.argument.StructuredArguments.kv;
  * after the transaction committed in the transaction's thread or send them in a separate relay process that is scheduled
  * to run periodically and poll the database for persisted messages to be sent. If there occurs a problem during the
  * immediate sending of messages after the transaction committed, the immediate sending will be aborted and the messages
- * will instead be sent later (after a certain delay) by the separate scheduled relay process (aka the second way).
+ * will instead be sent later (after a certain delay) by the separate scheduled relay process (aka the second way). Only
+ * if the problem is classified as caused by the message itself, e.g. a message that is too large, the message is marked as
+ * failed instead and the immediate sending continues with the next message.
  * <p>
  * For most use cases 'sending immediately' should be the appropriate way to send messages using the transactional outbox.
  * <p>
@@ -55,7 +57,9 @@ import static net.logstash.logback.argument.StructuredArguments.kv;
  * Messages must be put into the outbox by the business code of a transaction. The outbox must not be called within a
  * transaction that is already being completed, e.g. from a transaction synchronization or a transactional event
  * listener, nor from a message callback ({@link ch.admin.bit.jeap.messaging.kafka.interceptor.JeapKafkaMessageCallback}),
- * unless a new transaction (REQUIRES_NEW) is started there.
+ * unless a new transaction (REQUIRES_NEW) is started there. The outbox logs an error if it is called after the
+ * transaction has been committed or rolled back, because the message is not reliably stored then. It rejects the
+ * message with an exception if headers have to be stored with it (custom headers or an encrypted message type).
  **/
 @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
 @Slf4j
@@ -72,6 +76,10 @@ public class TransactionalOutbox {
     private final OutboxTracing outboxTracing;
     private final AfterCommitMessageCallbackInvoker afterCommitMessageCallbackInvoker;
     private final OutboxMessageHeadersRepository messageHeadersRepository;
+    private final TransactionalOutboxConfiguration config;
+
+    // The number of messages sent immediately by the transaction is not known yet when a message is put into the outbox.
+    private static final int PROVISIONAL_RELAY_DELAY_NUM_MESSAGES = 10;
 
     private static final Set<String> RESERVED_HEADERS = Set.of(
             "jeap-sign", "jeap-sign-key", "jeap-cert", "traceparent", "tracestate", "b3",
@@ -80,7 +88,8 @@ public class TransactionalOutbox {
     /**
      * Send the given message to the given topic. Sending will happen immediately after the surrounding transaction got committed.
      * If the immediate sending fails the message will be picked up again by the scheduled message relay process which will send it later
-     * after some delay.
+     * after some delay, unless the failure is classified as caused by the message itself. Such a message is marked as failed and not
+     * sent again on its own.
      *
      * @param message The message
      * @param topic   The topic
@@ -105,7 +114,8 @@ public class TransactionalOutbox {
     /**
      * Send the given message with the given key to the given topic. Sending will happen immediately after the surrounding transaction got committed.
      * If the immediate sending fails the message will be picked up again by the scheduled message relay process which will send it later
-     * after some delay.
+     * after some delay, unless the failure is classified as caused by the message itself. Such a message is marked as failed and not
+     * sent again on its own.
      *
      * @param message The message
      * @param key     The key
@@ -260,6 +270,7 @@ public class TransactionalOutbox {
                     .map(nonNullKey -> serializer.serializeKey(nonNullKey, topic))
                     .orElse(null);
         }
+        checkJoinedToTransaction(message, topic, !headers.isEmpty());
         DeferredMessage newDeferredMessage = DeferredMessage.builder()
                 .message(serializedMessage)
                 .key(serializedKey)
@@ -270,18 +281,45 @@ public class TransactionalOutbox {
                 .messageTypeName(message.getType().getName())
                 .messageTypeVersion(MessageVersionAccessor.getGeneratedVersion(message.getClass()))
                 .sendImmediately(sendImmediately)
+                .scheduleAfter(sendImmediately ? provisionalScheduleAfter() : null)
                 .traceContext(outboxTracing.retrieveCurrentTraceContext())
                 .build();
         DeferredMessage persistedDeferredMessage = deferredMessageRepository.save(newDeferredMessage);
         if (!headers.isEmpty()) {
             messageHeadersRepository.saveHeaders(persistedDeferredMessage.getId(), headers);
         }
-        log.debug("Persisted {}.", DeferredMessageLogArgument.from(persistedDeferredMessage));
+        log.debug("Passed {} to the persistence context.", DeferredMessageLogArgument.from(persistedDeferredMessage));
         if (sendImmediately) {
             afterCommitMessageSender.sendImmediatelyAfterTransactionCommit(persistedDeferredMessage);
         }
         outboxMetrics.ifPresent(metrics -> metrics.countTransactionalSend(sendImmediately));
         afterCommitMessageCallbackInvoker.invokeOnSendCallbacksAfterTransactionCommit(message, topic);
+    }
+
+    /**
+     * The after commit sender replaces this value right before the commit. It only remains in effect if the sender does
+     * not get to do so, i.e. without transaction synchronization or if the message is put into the outbox while the
+     * transaction is already being committed. Without any value the relay would never pick up the message.
+     */
+    private ZonedDateTime provisionalScheduleAfter() {
+        return ZonedDateTime.now().plus(config.getMaxDurationSendImmediately().multipliedBy(PROVISIONAL_RELAY_DELAY_NUM_MESSAGES));
+    }
+
+    private void checkJoinedToTransaction(Message message, String topic, boolean hasHeaders) {
+        if (!deferredMessageRepository.isJoinedToTransaction()) {
+            log.error("The outbox has been called without an active database transaction, probably after the surrounding transaction " +
+                            "has been committed or rolled back. The message ({}, {}, {}) is not reliably stored in the outbox and can get lost. Start a " +
+                            "new transaction to send messages at this point, see 'Do not send while a transaction completes' in the outbox documentation.",
+                    kv("messageId", message.getIdentity().getId()), kv("messageType", message.getType().getName()), kv("topic", topic));
+            // Storing the headers would fail anyway, but only after the message has been passed to the persistence context. A later
+            // transaction using the same EntityManager could then store the message without its headers, and the relay would encrypt
+            // an already encrypted message again.
+            // No exception without headers: thrown in an afterCommit() it would reach the caller although the commit succeeded, and
+            // keep the outbox from sending the transaction's other messages immediately.
+            if (hasHeaders) {
+                throw TransactionalOutboxException.noActiveTransactionToStoreHeaders(message, topic);
+            }
+        }
     }
 
     private void ensurePublisherContract(Message message, String topic) {

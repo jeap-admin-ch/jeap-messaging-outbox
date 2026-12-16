@@ -72,7 +72,7 @@ sequenceDiagram
     alt sendMessage (immediate)
         Tx->>Kafka: send right after commit
         Tx->>DB: mark sent_immediately
-        Note over Tx,Relay: on failure, leave for the relay
+        Note over Tx,Relay: on failure, leave for the relay (or mark failed)
     end
 
     loop every poll-delay
@@ -87,7 +87,9 @@ sequenceDiagram
 - **Immediate** (`sendMessage`): the message is sent in the caller's thread right after commit, via a
   transaction synchronization (`TxSyncAfterCommitMessageSender`). Lowest latency, scales horizontally
   with application instances. If the immediate send fails, the message stays in the table and the
-  relay picks it up later — so a relay must always be running as a fallback.
+  relay picks it up later — so a relay must always be running as a fallback. If the
+  failure is message-specific, the message is marked as failed instead (see
+  [Failure handling](failure-handling.md#message-specific-failures-failed-messages)).
 - **Scheduled** (`sendMessageScheduled`): the message is only persisted; a background relay delivers
   it later. Frees the request thread, but adds latency and is serial (one relay sends at a time).
 
