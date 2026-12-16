@@ -72,6 +72,7 @@ validate that Mermaid diagrams in the Markdown files use correct Mermaid syntax.
 ## Versioning
 
 - Semantic Versioning; all changes documented in [CHANGELOG.md](./CHANGELOG.md) (Keep a Changelog format).
+- Use absolute GitHub URLs (`https://github.com/jeap-admin-ch/jeap-messaging-outbox/blob/main/...`) for links in `CHANGELOG.md`: the entries are copied into the CHANGELOG of the parent and into release posts of the jEAP site, where relative links break the site build.
 - `setPomVersions.sh` updates the version across all module POMs. Keep the `-SNAPSHOT` postfix on
   feature branches (CI removes it when releasing); do not use it in CHANGELOG / publiccode.yml.
 - The `jeap-messaging.version` property tracks the upstream jeap-messaging dependency and is bumped
