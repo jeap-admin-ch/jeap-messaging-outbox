@@ -55,6 +55,9 @@ class OutboxTraceContextPersistenceIT {
     @Autowired
     AfterCommitMessageSender afterCommitMessageSender;
 
+    @Autowired
+    AfterCommitMessageCallbackInvoker afterCommitMessageCallbackInvoker;
+
     @MockitoBean
     KafkaMessagingMetrics kafkaMessagingMetrics;
 
@@ -66,7 +69,7 @@ class OutboxTraceContextPersistenceIT {
     void testSend_WhenTraceContextProviderNotPresent_ThenNoTraceInDeferredMessage() {
         transactionalOutbox = new TransactionalOutbox("testclustername", messageSerializer,
                 deferredMessageRepository, failedMessageRepository, afterCommitMessageSender,
-                contractsValidator, Optional.empty(), outboxTracing, List.of(), org.mockito.Mockito.mock(ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository.class));
+                contractsValidator, Optional.empty(), outboxTracing, afterCommitMessageCallbackInvoker, org.mockito.Mockito.mock(ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository.class));
         assertThat(deferredMessageRepository.findAll()).isEmpty();
 
         transactionalOutbox.sendMessage(TEST_MESSAGE_1, TEST_KEY_1, TOPIC_1);
@@ -89,7 +92,7 @@ class OutboxTraceContextPersistenceIT {
                 .build());
         transactionalOutbox = new TransactionalOutbox("testclustername", messageSerializer,
                 deferredMessageRepository, failedMessageRepository, afterCommitMessageSender,
-                contractsValidator, Optional.empty(), outboxTracing, List.of(), org.mockito.Mockito.mock(ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository.class));
+                contractsValidator, Optional.empty(), outboxTracing, afterCommitMessageCallbackInvoker, org.mockito.Mockito.mock(ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository.class));
         assertThat(deferredMessageRepository.findAll()).isEmpty();
 
         transactionalOutbox.sendMessage(TEST_MESSAGE_1, TEST_KEY_1, TOPIC_1);
@@ -115,7 +118,7 @@ class OutboxTraceContextPersistenceIT {
                 .build());
         transactionalOutbox = new TransactionalOutbox("testclustername", messageSerializer,
                 deferredMessageRepository, failedMessageRepository, afterCommitMessageSender,
-                contractsValidator, Optional.empty(), outboxTracing, List.of(), org.mockito.Mockito.mock(ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository.class));
+                contractsValidator, Optional.empty(), outboxTracing, afterCommitMessageCallbackInvoker, org.mockito.Mockito.mock(ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository.class));
         assertThat(deferredMessageRepository.findAll()).isEmpty();
 
         transactionalOutbox.sendMessage(TEST_MESSAGE_1, TEST_KEY_1, TOPIC_1);

@@ -2,13 +2,13 @@ package ch.admin.bit.jeap.messaging.transactionaloutbox.outbox;
 
 import ch.admin.bit.jeap.messaging.kafka.contract.ContractsValidator;
 import ch.admin.bit.jeap.messaging.kafka.contract.NoContractException;
-import ch.admin.bit.jeap.messaging.kafka.interceptor.JeapKafkaMessageCallback;
 import ch.admin.bit.jeap.messaging.kafka.properties.KafkaProperties;
 import ch.admin.bit.jeap.messaging.model.MessageType;
 import ch.admin.bit.jeap.messaging.transactionaloutbox.outbox.testsupport.StringMessage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -46,7 +46,7 @@ class TransactionalOutboxTest {
     @Mock
     DeferredMessage deferredMessage;
     @Mock
-    JeapKafkaMessageCallback callback;
+    AfterCommitMessageCallbackInvoker afterCommitMessageCallbackInvoker;
 
     OutboxMessageHeadersRepository headersRepository = mock(OutboxMessageHeadersRepository.class);
 
@@ -56,7 +56,7 @@ class TransactionalOutboxTest {
     void setUp() {
         transactionalOutbox = new TransactionalOutbox(KafkaProperties.DEFAULT_CLUSTER, serializer,
                 deferredMessageRepository, failedMessageRepository, afterCommitMessageSender,
-                contractsValidator, Optional.empty(), outboxTracing, List.of(callback), headersRepository);
+                contractsValidator, Optional.empty(), outboxTracing, afterCommitMessageCallbackInvoker, headersRepository);
     }
 
     @Test
@@ -68,18 +68,37 @@ class TransactionalOutboxTest {
         assertThatThrownBy(() -> transactionalOutbox.sendMessageScheduled(testMessage, "topic")).isInstanceOf(TransactionalOutboxException.class);
         assertThatThrownBy(() -> transactionalOutbox.sendMessage(testMessage, "key", "topic")).isInstanceOf(TransactionalOutboxException.class);
         assertThatThrownBy(() -> transactionalOutbox.sendMessageScheduled(testMessage, "key", "topic")).isInstanceOf(TransactionalOutboxException.class);
+        verifyNoInteractions(afterCommitMessageCallbackInvoker);
     }
 
     @Test
-    void testSend_callbackInvokedAfterSend() {
+    void testSend_WhenSentImmediately_ThenMessageRegisteredForOnSendCallbacksAfterTransactionCommit() {
         final StringMessage testMessage = StringMessage.from("test-message");
         doReturn(new byte[0]).when(serializer).serializeMessage(any(), any());
         doReturn(deferredMessage).when(deferredMessageRepository).save(any());
 
         transactionalOutbox.sendMessage(testMessage, "topic");
 
-        verify(callback).onSend(testMessage, "topic");
-        verifyNoMoreInteractions(callback);
+        InOrder inOrder = inOrder(deferredMessageRepository, afterCommitMessageCallbackInvoker);
+        inOrder.verify(deferredMessageRepository).save(any());
+        inOrder.verify(afterCommitMessageCallbackInvoker).invokeOnSendCallbacksAfterTransactionCommit(testMessage, "topic");
+        verifyNoMoreInteractions(afterCommitMessageCallbackInvoker);
+        verify(afterCommitMessageSender).sendImmediatelyAfterTransactionCommit(deferredMessage);
+    }
+
+    @Test
+    void testSend_WhenSentScheduled_ThenMessageRegisteredForOnSendCallbacksAfterTransactionCommit() {
+        final StringMessage testMessage = StringMessage.from("test-message");
+        doReturn(new byte[0]).when(serializer).serializeMessage(any(), any());
+        doReturn(deferredMessage).when(deferredMessageRepository).save(any());
+
+        transactionalOutbox.sendMessageScheduled(testMessage, "topic");
+
+        InOrder inOrder = inOrder(deferredMessageRepository, afterCommitMessageCallbackInvoker);
+        inOrder.verify(deferredMessageRepository).save(any());
+        inOrder.verify(afterCommitMessageCallbackInvoker).invokeOnSendCallbacksAfterTransactionCommit(testMessage, "topic");
+        verifyNoMoreInteractions(afterCommitMessageCallbackInvoker);
+        verifyNoInteractions(afterCommitMessageSender);
     }
 
     @Test
@@ -89,7 +108,7 @@ class TransactionalOutboxTest {
             assertThatThrownBy(() -> transactionalOutbox.sendMessage(StringMessage.from("test"), null, "topic", headers))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("managed by the framework");
         }
-        verifyNoInteractions(deferredMessageRepository, serializer, afterCommitMessageSender);
+        verifyNoInteractions(deferredMessageRepository, serializer, afterCommitMessageSender, afterCommitMessageCallbackInvoker);
     }
 
     @Test

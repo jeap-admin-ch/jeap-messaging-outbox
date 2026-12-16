@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [19.3.0] - 2026-12-17
+
+### Changed
+- The outbox invokes the `JeapKafkaMessageCallback.onSend` callbacks for a message only after the transaction that put
+  the message into the outbox has committed, in the thread of the transaction and before the messages of the
+  transaction are sent immediately. Up to now the callbacks were invoked while the message was put into the outbox,
+  i.e. before the commit and also for transactions that were rolled back afterwards (which made e.g. the jEAP Reaction
+  Observer report actions for messages that were never sent). No callbacks are invoked anymore for transactions that
+  do not commit, e.g. in tests whose transaction is rolled back. See
+  [`onSend` callbacks](https://github.com/jeap-admin-ch/jeap-messaging-outbox/blob/main/docs/sending-messages.md#onsend-callbacks).
+- The documentation now states that the outbox must not be called within a transaction that is already being
+  completed (e.g. in a `TransactionSynchronization` or a `@TransactionalEventListener`) nor in a
+  `JeapKafkaMessageCallback`, unless a new transaction is started there. See
+  [Do not send while a transaction completes](https://github.com/jeap-admin-ch/jeap-messaging-outbox/blob/main/docs/sending-messages.md#do-not-send-while-a-transaction-completes).
+- Breaking for code that creates a `TransactionalOutbox` itself: the constructor parameter
+  `List<JeapKafkaMessageCallback>` has been replaced by the new `AfterCommitMessageCallbackInvoker` (implemented by
+  `TxSyncAfterCommitMessageCallbackInvoker`). Such code has to be adapted and recompiled. Applications that inject
+  the `TransactionalOutbox` bean are not affected by this constructor change.
+
 ## [19.2.0] - 2026-12-17
 ### Changed
 - update jeap-messaging from 19.53.0 to 19.54.0

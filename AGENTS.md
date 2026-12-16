@@ -24,7 +24,8 @@ Key packages under `ch.admin.bit.jeap.messaging.transactionaloutbox`:
 
 - `outbox` — `TransactionalOutbox` (public API), `MessageRelay`, `OutboxHouseKeeping`,
   `DeferredMessage` entity, repositories, `SendFailureReason`, `OutboxConfig` (auto-configuration root)
-- `transaction` — `TxSyncAfterCommitMessageSender` (immediate send via transaction synchronization)
+- `transaction` — `TxSyncAfterCommitMessageSender` (immediate send via transaction synchronization),
+  `TxSyncAfterCommitMessageCallbackInvoker` (`onSend` callbacks after the commit, before the immediate send)
 - `scheduling` — `MessageRelayScheduler`, `OutboxHouseKeepingScheduler`, `OutboxMetricsUpdateScheduler`
 - `messaging` — `KafkaDeferredMessageSender` (byte-array Kafka templates, signing, tracing)
 - `jpa` — Spring Data JPA repository implementation

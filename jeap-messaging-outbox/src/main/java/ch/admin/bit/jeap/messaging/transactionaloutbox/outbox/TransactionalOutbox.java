@@ -2,8 +2,6 @@ package ch.admin.bit.jeap.messaging.transactionaloutbox.outbox;
 
 import ch.admin.bit.jeap.messaging.avro.MessageVersionAccessor;
 import ch.admin.bit.jeap.messaging.kafka.contract.ContractsValidator;
-import ch.admin.bit.jeap.messaging.kafka.interceptor.Callbacks;
-import ch.admin.bit.jeap.messaging.kafka.interceptor.JeapKafkaMessageCallback;
 import ch.admin.bit.jeap.messaging.model.Message;
 import ch.admin.bit.jeap.messaging.transactionaloutbox.headers.OutboxMessageHeadersRepository;
 import lombok.RequiredArgsConstructor;
@@ -49,6 +47,15 @@ import static net.logstash.logback.argument.StructuredArguments.kv;
  * Sending scheduled in the background can be disabled by setting jeap.messaging.transactional-outbox.scheduled-relay-enabled
  * to false. This could be used to free application instances that are serving customer request from effectively sending messages
  * and instantiate separate message relay service instances for effectively sending the messages.
+ * <p>
+ * The onSend callbacks ({@link ch.admin.bit.jeap.messaging.kafka.interceptor.JeapKafkaMessageCallback#onSend}) are
+ * invoked after the transaction that put a message into the outbox has committed, in that transaction's thread, for
+ * both ways of sending. They are not invoked if the transaction does not commit.
+ * <p>
+ * Messages must be put into the outbox by the business code of a transaction. The outbox must not be called within a
+ * transaction that is already being completed, e.g. from a transaction synchronization or a transactional event
+ * listener, nor from a message callback ({@link ch.admin.bit.jeap.messaging.kafka.interceptor.JeapKafkaMessageCallback}),
+ * unless a new transaction (REQUIRES_NEW) is started there.
  **/
 @SuppressWarnings("OptionalUsedAsFieldOrParameterType")
 @Slf4j
@@ -63,7 +70,7 @@ public class TransactionalOutbox {
     private final ContractsValidator contractsValidator;
     private final Optional<OutboxMetrics> outboxMetrics;  // Collection of outbox metrics depends on a metrics setup being provided.
     private final OutboxTracing outboxTracing;
-    private final List<JeapKafkaMessageCallback> callbacks;
+    private final AfterCommitMessageCallbackInvoker afterCommitMessageCallbackInvoker;
     private final OutboxMessageHeadersRepository messageHeadersRepository;
 
     private static final Set<String> RESERVED_HEADERS = Set.of(
@@ -274,11 +281,7 @@ public class TransactionalOutbox {
             afterCommitMessageSender.sendImmediatelyAfterTransactionCommit(persistedDeferredMessage);
         }
         outboxMetrics.ifPresent(metrics -> metrics.countTransactionalSend(sendImmediately));
-        invokeOnSendCallbacks(message, topic);
-    }
-
-    private void invokeOnSendCallbacks(Message msg, String topic) {
-        callbacks.forEach(callback -> Callbacks.invokeCallback(msg, topic, callback::onSend));
+        afterCommitMessageCallbackInvoker.invokeOnSendCallbacksAfterTransactionCommit(message, topic);
     }
 
     private void ensurePublisherContract(Message message, String topic) {

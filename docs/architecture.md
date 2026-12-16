@@ -41,6 +41,7 @@ flowchart LR
 | `TransactionalOutbox`           | Public API. Validates the producer contract, serializes the message, persists a `DeferredMessage`         |
 | `DeferredMessage`               | JPA entity stored in the `deferred_message` table (serialized message bytes, topic, state, trace context) |
 | `AfterCommitMessageSender`      | Sends immediately-flagged messages once the transaction commits (`TxSyncAfterCommitMessageSender`)        |
+| `AfterCommitMessageCallbackInvoker` | Invokes the `onSend` callbacks once the transaction commits (`TxSyncAfterCommitMessageCallbackInvoker`) |
 | `MessageRelay`                  | Polls the table for messages ready to be sent and relays them in batches                                  |
 | `MessageRelayScheduler`         | Triggers `MessageRelay.relay()` on a fixed delay, guarded by a ShedLock lock                              |
 | `KafkaDeferredMessageSender`    | Sends the stored bytes to Kafka using dedicated byte-array `KafkaTemplate`s                               |
@@ -66,6 +67,7 @@ sequenceDiagram
     Outbox->>DB: INSERT deferred_message (in caller's tx)
     Note over App,DB: business data + message committed atomically
     App->>App: commit transaction
+    Note over App,Tx: after the commit: onSend callbacks for all messages of the transaction
 
     alt sendMessage (immediate)
         Tx->>Kafka: send right after commit
@@ -89,7 +91,12 @@ sequenceDiagram
 - **Scheduled** (`sendMessageScheduled`): the message is only persisted; a background relay delivers
   it later. Frees the request thread, but adds latency and is serial (one relay sends at a time).
 
-See [Sending messages](sending-messages.md) for the trade-offs and the API.
+For both delivery modes the `onSend` callbacks (`JeapKafkaMessageCallback`) are invoked in the caller's
+thread right after the commit and before the immediate sending, via a dedicated transaction synchronization
+(`TxSyncAfterCommitMessageCallbackInvoker`). They are not invoked for transactions that do not commit.
+
+See [Sending messages](sending-messages.md) for the trade-offs, the API and the
+[`onSend` callbacks](sending-messages.md#onsend-callbacks).
 
 ## The relay process
 

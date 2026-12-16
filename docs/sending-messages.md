@@ -52,6 +52,111 @@ higher latency (the relay polls only every `poll-delay`, and messages are sent i
 a new message waits behind older unsent ones) and limited throughput (only one relay sends at a time,
 no parallelism).
 
+## Do not send while a transaction completes
+
+Put messages into the outbox in the business code of a transaction. The outbox must not be called
+within a transaction that is already being completed. This includes calls from
+
+- a `TransactionSynchronization` (any of its methods),
+- a `@TransactionalEventListener` (any phase),
+- a `TransactionExecutionListener`.
+
+The same applies to calls from a `JeapKafkaMessageCallback` (any of its methods).
+
+In these places the outbox may only be used within a new, independent database transaction
+(`Propagation.REQUIRES_NEW`), which is an ordinary use of the outbox. Started before the commit, such a
+transaction sends its messages even if the surrounding transaction is rolled back afterwards. Do not
+start a new transaction in `suspend()` or `resume()` of a `TransactionSynchronization`. To put a message
+into the outbox in reaction to an application event as part of the publishing transaction, use a plain
+synchronous `@EventListener` for an event published by the business code: it runs when the event is
+published.
+
+The reasons:
+
+- **After the commit or rollback** the message is not reliably stored and can get lost, while `onSend`
+  callbacks may still be invoked for it and it may even be sent once.
+- **Before the commit** (for example in `beforeCommit()` or in a listener of the phase `BEFORE_COMMIT`)
+  the message is stored if the transaction commits, but the outbox does not guarantee the immediate
+  sending, its fallback to the relay and the `onSend` callbacks for it.
+
+The outbox logs a warning where it notices such a use. It cannot detect all cases.
+
+## `onSend` callbacks
+
+The outbox invokes `onSend` on every `JeapKafkaMessageCallback` bean (jEAP messaging) for each message
+put into the outbox, for example on the callback of the jEAP Reaction Observer. The outbox transmits
+the stored bytes with its own Kafka producers, so the callbacks are not invoked a second time when a
+message is transmitted.
+
+| Aspect            | Behaviour                                                                                                                                         |
+|-------------------|---------------------------------------------------------------------------------------------------------------------------------------------------|
+| When              | After the transaction that put the message into the outbox has committed, in the thread of that transaction, before the commit returns to the caller |
+| Delivery modes    | The same for `sendMessage(..)` and `sendMessageScheduled(..)`                                                                                     |
+| Order             | All messages of the transaction in the order of the send calls, before the outbox starts to send the transaction's messages immediately           |
+| Rollback          | No callback is invoked if the transaction is rolled back or its commit fails                                                                      |
+| Callback failure  | An exception thrown by a callback is logged; the commit, the other callbacks and the sending are not affected                                    |
+| Send failure      | The callbacks have already been invoked when the immediate sending starts, so a failing send does not affect them                                 |
+
+Up to version 19.1.0 the callbacks were invoked while the message was put into the outbox, that is
+before the commit and also for transactions that were rolled back afterwards.
+
+A callback is a notification for observers and should not send messages. If it does put a message
+into the outbox, then only within a new transaction (see
+[Do not send while a transaction completes](#do-not-send-while-a-transaction-completes)), and it has to
+make sure that the `onSend` for that message does not make it send again. The message
+has already been serialized when the callback is invoked, so changing the message in a callback does
+not change what is sent. The callback receives
+the message object that was passed to the send method, not a copy, and therefore sees changes made to
+that object after the send call. Use a separate message object for each send and do not modify it until
+the transaction has ended. If there are callback beans, the outbox keeps a reference to every message
+put into the outbox until the callbacks have been invoked or the transaction has ended, so a very large
+transaction keeps all its message objects in memory until its commit.
+
+Things to be aware of:
+
+- **Tests**: a test whose transaction is rolled back (the default for `@Transactional` tests) does not
+  see `onSend`. To assert on `onSend` within a test, commit its transaction first: call
+  `TestTransaction.flagForCommit()` (or annotate the test with `@Commit`) and then `TestTransaction.end()`.
+  For a message sent directly, without the outbox, `onSend` is still invoked at the send call, so within
+  one transaction it comes before the `onSend` of the messages put into the outbox.
+- **Processing that ends before the commit**: the callbacks are invoked when the transaction commits. An
+  observer that relates `onSend` to some surrounding processing, such as the consumption of a message,
+  only sees it if the transaction commits within that processing. This is the case for a transaction
+  started in a message listener or in a service called by it. It is not the case if the Kafka listener
+  container itself manages the database transaction around the listener: the consumption is then
+  reported as finished before the commit, and an observer such as the jEAP Reaction Observer misses the
+  messages sent.
+- **Database access in a callback**: the callbacks run after the commit while the resources of the
+  committed transaction are still bound to the thread. A callback that accesses the database has to do
+  so in a new transaction (`Propagation.REQUIRES_NEW`).
+- **Duration**: the callbacks run before the immediate sending and delay it, so they should be fast.
+  The time reserved for the immediate sending starts before the commit. If the commit, the callbacks and
+  the sending together take longer, the relay can pick up the messages in parallel and send them a
+  second time.
+- **Scheduled delivery**: the relay runs in another thread and is not coordinated with the callbacks.
+  The callbacks are invoked right after the commit and the relay usually transmits the message later,
+  but this order is not guaranteed.
+- **No transaction synchronization**: without an active Spring transaction synchronization (for example
+  a transaction manager configured with `SYNCHRONIZATION_NEVER`) no callback is invoked and, if there
+  are callback beans, a warning is logged. The immediate sending is skipped in this case as well, and a
+  message sent with `sendMessage(..)` is then not picked up by the relay either. Use
+  `sendMessageScheduled(..)` in such a setup.
+- **`Error`s**: a `java.lang.Error` thrown by a callback is not caught by the outbox. The commit is not
+  affected, but the remaining callbacks of the transaction and the immediate sending are skipped (the
+  relay delivers the messages later), and the error usually reaches the caller of the commit.
+- **Savepoints**: a rollback to a savepoint (`Propagation.NESTED`) is not tracked. If the surrounding
+  transaction commits, the callbacks are also invoked for messages of the rolled back part. The same
+  limit applies to the immediate sending. Do not put messages into the outbox within nested transactions.
+- **Other transaction management**: the behaviour described here applies to transactions started by
+  Spring's transaction management with the transaction manager of the outbox database. In other setups
+  the callbacks (and the immediate sending) follow the transaction scope that owns the active transaction
+  synchronization, and that scope can end before the database transaction commits. Examples are a
+  transaction of another transaction manager nested in the database transaction, and a Spring transaction
+  scope that only participates in a transaction started elsewhere, such as a container-managed JTA
+  transaction. With a transaction manager that keeps the synchronization active without ever triggering
+  it (for example the deprecated `ChainedTransactionManager`), no callback is invoked and no warning is
+  logged.
+
 ## Choosing the cluster
 
 In a [multi-cluster](multi-cluster.md) setup there is one `TransactionalOutbox` bean per Kafka cluster.
